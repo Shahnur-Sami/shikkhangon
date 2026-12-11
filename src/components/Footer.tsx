@@ -111,9 +111,6 @@ export default function Footer() {
             <Link to="/login" className="text-cream-300 hover:text-brand-red text-sm transition-colors">
               Student Login
             </Link>
-            <a href="/admin/dashboard" className="text-cream-300 hover:text-brand-red text-sm transition-colors">
-              Admin
-            </a>
           </div>
         </div>
       </div>

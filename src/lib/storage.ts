@@ -1,4 +1,20 @@
 import { supabase } from './supabase'
+import { validatePreviewPayload } from './fileSecurity'
+
+export const STORAGE_BUCKETS = {
+  studyMaterials: 'study-materials',
+  assignments: 'assignments',
+  assignmentSubmissions: 'assignment-submissions',
+  paymentProofs: 'payment-proofs',
+  centreAssets: 'centre-assets',
+} as const
+
+export type TenantStorageFolder =
+  | 'materials'
+  | 'assignments'
+  | 'submissions'
+  | 'payment-proofs'
+  | 'assets'
 
 /** Format file size in bytes into human-readable units. */
 export function formatBytes(bytes: number | null | undefined): string {
@@ -15,6 +31,47 @@ export function getPreviewKind(fileName: string | null | undefined): 'pdf' | 'im
   if (ext === 'pdf') return 'pdf'
   if (ext && ['jpg', 'jpeg', 'png', 'webp', 'gif'].includes(ext)) return 'image'
   return null
+}
+
+/** Sanitize a filename segment before uploading to Supabase Storage. */
+export function sanitizeStorageFileName(fileName: string): string {
+  return fileName.replace(/[^a-zA-Z0-9._-]/g, '_')
+}
+
+/**
+ * Build a strictly tenant-prefixed storage path matching migration 0006 RLS policies:
+ * - materials:      {centre_id}/materials/{uploader_id}/{ts}-{file}
+ * - assignments:    {centre_id}/assignments/{ts}-{file}
+ * - submissions:    {centre_id}/submissions/{student_user_id}/{assignment_id}/{ts}-{file}
+ * - payment-proofs: {centre_id}/payment-proofs/{ts}-{file}
+ * - assets:         {centre_id}/assets/{ts}-{file}
+ */
+export function buildTenantStoragePath(params: {
+  centreId: string
+  folder: TenantStorageFolder
+  fileName: string
+  userId?: string
+  entityId?: string
+}): string {
+  const safeName = sanitizeStorageFileName(params.fileName)
+  const ts = Date.now()
+
+  switch (params.folder) {
+    case 'materials':
+      if (!params.userId) {
+        throw new Error('userId is required for study materials storage path')
+      }
+      return `${params.centreId}/materials/${params.userId}/${ts}-${safeName}`
+    case 'submissions':
+      if (!params.userId || !params.entityId) {
+        throw new Error('userId and entityId (assignmentId) are required for submission storage path')
+      }
+      return `${params.centreId}/submissions/${params.userId}/${params.entityId}/${ts}-${safeName}`
+    case 'assignments':
+    case 'payment-proofs':
+    case 'assets':
+      return `${params.centreId}/${params.folder}/${ts}-${safeName}`
+  }
 }
 
 /** Create a short-lived signed URL for previewing a private storage file. */
@@ -45,7 +102,44 @@ export async function downloadPrivateFile(bucket: string, filePath: string, file
   document.body.removeChild(link)
 }
 
-/** Sanitize a filename segment before uploading to Supabase Storage. */
-export function sanitizeStorageFileName(fileName: string): string {
-  return fileName.replace(/[^a-zA-Z0-9._-]/g, '_')
+export type ValidatedPreviewResult =
+  | { status: 'preview'; kind: 'pdf' | 'image'; objectUrl: string; revoke: () => void }
+  | { status: 'downloaded'; reason: string }
+
+/**
+ * Fetch a private file via signed URL, verify its actual Content-Type and PDF
+ * signature (%PDF-), and return a safe Blob URL for inline preview — or fall
+ * back to forced download if unsafe/unsupported.
+ */
+export async function fetchValidatedPreview(
+  bucket: string,
+  filePath: string,
+  fileName: string
+): Promise<ValidatedPreviewResult> {
+  const signedUrl = await getSignedViewUrl(bucket, filePath, 300)
+  const response = await fetch(signedUrl)
+  if (!response.ok) {
+    throw new Error(`Preview fetch failed (${response.status})`)
+  }
+
+  const buffer = await response.arrayBuffer()
+  const bytes = new Uint8Array(buffer)
+  const validation = validatePreviewPayload({
+    contentType: response.headers.get('content-type'),
+    bytes,
+  })
+
+  if (!validation.valid) {
+    await downloadPrivateFile(bucket, filePath, fileName)
+    return { status: 'downloaded', reason: validation.reason }
+  }
+
+  const blob = new Blob([buffer], { type: validation.mimeType })
+  const objectUrl = URL.createObjectURL(blob)
+  return {
+    status: 'preview',
+    kind: validation.kind,
+    objectUrl,
+    revoke: () => URL.revokeObjectURL(objectUrl),
+  }
 }

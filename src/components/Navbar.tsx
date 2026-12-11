@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Link, NavLink, useNavigate } from 'react-router-dom'
 import { Menu, X, Phone } from 'lucide-react'
 import { useAuth } from '../contexts/AuthContext'
+import { resolvePostLoginPath } from '../lib/authRouting'
 import toast from 'react-hot-toast'
 
 const navLinks = [
@@ -15,8 +16,9 @@ const navLinks = [
 
 export default function Navbar() {
   const [isOpen, setIsOpen] = useState(false)
-  const { user, profile, signOut, isAdmin } = useAuth()
+  const { user, profile, memberships, signOut } = useAuth()
   const navigate = useNavigate()
+  const dashboardPath = resolvePostLoginPath(profile, memberships, { preferLastCentre: true })
 
   const handleSignOut = async () => {
     try {
@@ -84,7 +86,7 @@ export default function Navbar() {
             {user ? (
               <div className="flex items-center gap-3">
                 <Link
-                  to={isAdmin ? '/admin/dashboard' : '/student/dashboard'}
+                  to={dashboardPath}
                   className="btn-outline text-sm py-2 px-4"
                 >
                   {profile?.full_name?.split(' ')[0] || 'Dashboard'}
@@ -140,7 +142,7 @@ export default function Navbar() {
               {user ? (
                 <>
                   <Link
-                    to={isAdmin ? '/admin/dashboard' : '/student/dashboard'}
+                    to={dashboardPath}
                     onClick={() => setIsOpen(false)}
                     className="btn-outline w-full text-sm"
                   >

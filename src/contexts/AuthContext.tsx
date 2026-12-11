@@ -1,7 +1,13 @@
-import React, { createContext, useContext, useEffect, useRef, useState } from 'react'
-import { User, Session } from '@supabase/supabase-js'
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { Session, User } from '@supabase/supabase-js'
 import { supabase } from '../lib/supabase'
-import type { Profile } from '../types/database'
+import type {
+  CentreMembershipWithCentre,
+  CoachingCentre,
+  Profile,
+} from '../types/database'
+
+const ACTIVE_CENTRE_STORAGE_KEY = 'shikkhangon_active_centre_id'
 
 export type ProfileErrorKind = 'permission' | 'not_found' | 'network' | 'unknown'
 
@@ -12,30 +18,53 @@ export interface ProfileError {
   message: string
 }
 
-interface AuthContextType {
+interface AuthContextLoadResult {
+  profile: Profile | null
+  memberships: CentreMembershipWithCentre[]
+  error: ProfileError | null
+}
+
+export interface SignUpWithEmailInput {
+  email: string
+  password: string
+  fullName?: string
+}
+
+export interface AuthContextType {
   user: User | null
   session: Session | null
   profile: Profile | null
+  memberships: CentreMembershipWithCentre[]
+  activeMembership: CentreMembershipWithCentre | null
+  activeCentre: CoachingCentre | null
   loading: boolean
   profileLoading: boolean
   profileError: ProfileError | null
+  isEmailVerified: boolean
+  isSuperAdmin: boolean
+  isCentreAdmin: boolean
+  isTeacher: boolean
+  isStudent: boolean
+  /** @deprecated Legacy compat alias for un-migrated Phase 3 pages */
+  isAdmin: boolean
+  /** @deprecated Legacy compat alias for un-migrated Phase 3 pages */
+  isApproved: boolean
   signInWithGoogle: () => Promise<void>
+  signInWithEmail: (email: string, password: string) => Promise<void>
+  signUpWithEmail: (input: SignUpWithEmailInput) => Promise<{ needsEmailVerification: boolean }>
+  resendVerificationEmail: (email: string) => Promise<void>
+  resetPasswordForEmail: (email: string) => Promise<void>
+  updatePassword: (newPassword: string) => Promise<void>
   signOut: () => Promise<void>
   refreshProfile: () => Promise<void>
-  isAdmin: boolean
-  isStudent: boolean
-  isApproved: boolean
+  setActiveCentre: (centreId: string) => void
+  selectCentreBySlug: (slug: string) => CentreMembershipWithCentre | null
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined)
 
-interface ProfileFetchResult {
-  profile: Profile | null
-  error: ProfileError | null
-}
-
 function classifyProfileError(
-  error: { code?: string; message?: string; details?: string; hint?: string },
+  error: { code?: string; message?: string },
   status?: number
 ): ProfileError {
   const rawMessage = error.message || ''
@@ -51,7 +80,7 @@ function classifyProfileError(
       status: status ?? 403,
       code: error.code,
       message:
-        'প্রোফাইল দেখার অনুমতি পাওয়া যায়নি (403 Forbidden)। Supabase-এ আপনার প্রোফাইল পড়ার RLS নীতি সক্রিয় আছে কিনা তা পরীক্ষা করুন বা অ্যাডমিনের সাথে যোগাযোগ করুন।',
+        'প্রোফাইল দেখার অনুমতি পাওয়া যায়নি (403 Forbidden)। অনুগ্রহ করে অ্যাডমিনের সাথে যোগাযোগ করুন।',
     }
   }
 
@@ -67,136 +96,185 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null)
   const [session, setSession] = useState<Session | null>(null)
   const [profile, setProfile] = useState<Profile | null>(null)
+  const [memberships, setMemberships] = useState<CentreMembershipWithCentre[]>([])
+  const [activeCentreId, setActiveCentreId] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem(ACTIVE_CENTRE_STORAGE_KEY)
+    } catch {
+      return null
+    }
+  })
   const [loading, setLoading] = useState(true)
   const [profileLoading, setProfileLoading] = useState(false)
   const [profileError, setProfileError] = useState<ProfileError | null>(null)
 
   const isMountedRef = useRef(true)
   const loadedUserIdRef = useRef<string | null>(null)
-  const inFlightRef = useRef<{ userId: string; promise: Promise<ProfileFetchResult> } | null>(null)
+  const inFlightRef = useRef<{ userId: string; promise: Promise<AuthContextLoadResult> } | null>(null)
 
-  const fetchProfile = async (userId: string): Promise<ProfileFetchResult> => {
+  const fetchUserAndMemberships = async (userId: string): Promise<AuthContextLoadResult> => {
     try {
-      const { data, error, status } = await supabase
-        .from('profiles')
-        .select('*')
-        .eq('id', userId)
-        .maybeSingle()
+      const [profileRes, membershipRes] = await Promise.all([
+        supabase.from('profiles').select('*').eq('id', userId).maybeSingle(),
+        supabase
+          .from('centre_memberships')
+          .select('*, centre:coaching_centres(*)')
+          .eq('user_id', userId)
+          .order('joined_at', { ascending: true }),
+      ])
 
-      if (error) {
-        console.error('Error fetching profile:', { status, code: error.code, message: error.message })
-        return { profile: null, error: classifyProfileError(error, status) }
-      }
-
-      if (!data) {
+      if (profileRes.error) {
         return {
           profile: null,
+          memberships: [],
+          error: classifyProfileError(profileRes.error, profileRes.status),
+        }
+      }
+
+      if (!profileRes.data) {
+        return {
+          profile: null,
+          memberships: [],
           error: {
             kind: 'not_found',
-            status,
-            message: 'আপনার শিক্ষার্থী প্রোফাইলটি এখনও তৈরি হয়নি বা খুঁজে পাওয়া যায়নি। অনুগ্রহ করে পুনরায় চেষ্টা করুন অথবা অ্যাডমিনের সাথে যোগাযোগ করুন।',
+            status: profileRes.status,
+            message: 'আপনার Shikkhangon প্রোফাইলটি এখনও তৈরি হয়নি। অনুগ্রহ করে পুনরায় চেষ্টা করুন।',
           },
         }
       }
 
-      return { profile: data as Profile, error: null }
+      const loadedMemberships = (
+        (membershipRes.data as CentreMembershipWithCentre[] | null) ?? []
+      ).filter((m) => Boolean(m.centre))
+
+      return {
+        profile: profileRes.data as Profile,
+        memberships: loadedMemberships,
+        error: null,
+      }
     } catch (err) {
-      console.error('Profile fetch error:', err)
+      console.error('[AuthContext] fetch error:', err)
       return {
         profile: null,
+        memberships: [],
         error: {
           kind: 'network',
-          message: 'সার্ভারের সাথে সংযোগ করতে সমস্যা হয়েছে। আপনার ইন্টারনেট সংযোগ পরীক্ষা করে পুনরায় চেষ্টা করুন।',
+          message: 'সার্ভারের সাথে সংযোগ করতে সমস্যা হয়েছে। আপনার ইন্টারনেট সংযোগ পরীক্ষা করুন।',
         },
       }
     }
   }
 
-  const loadProfileForUser = async (
-    userId: string,
-    options: { allowTriggerWait?: boolean; force?: boolean } = {}
-  ): Promise<ProfileFetchResult> => {
-    const { allowTriggerWait = false, force = false } = options
+  const syncDefaultActiveCentre = useCallback(
+    (loadedProfile: Profile | null, loadedMemberships: CentreMembershipWithCentre[]) => {
+      if (loadedMemberships.length === 0) {
+        setActiveCentreId(null)
+        return
+      }
 
-    // Reuse an already in-flight request for the same user to avoid duplicate calls.
-    if (!force && inFlightRef.current?.userId === userId) {
-      return inFlightRef.current.promise
-    }
-
-    // Do not auto-retry if we already resolved (success or terminal error) for this user.
-    if (!force && loadedUserIdRef.current === userId) {
-      return { profile, error: profileError }
-    }
-
-    if (isMountedRef.current) {
-      setProfileLoading(true)
-      setProfileError(null)
-    }
-
-    const task = (async (): Promise<ProfileFetchResult> => {
-      try {
-        let result = await fetchProfile(userId)
-
-        // Only if the query succeeded cleanly (200) and returned 0 rows right after
-        // signup, allow at most 2 short checks for the DB trigger to commit.
-        // NEVER retry on 403 / permission / network / unknown errors, and NEVER
-        // attempt a client-side fallback profile insert/upsert.
-        if (allowTriggerWait && result.error?.kind === 'not_found') {
-          for (let retry = 0; retry < 2; retry++) {
-            await new Promise((res) => setTimeout(res, 600))
-            if (!isMountedRef.current) break
-            result = await fetchProfile(userId)
-            if (result.profile || result.error?.kind !== 'not_found') {
-              break
-            }
+      setActiveCentreId((prev) => {
+        const candidates = [prev, loadedProfile?.last_centre_id].filter(Boolean) as string[]
+        for (const candidate of candidates) {
+          if (loadedMemberships.some((m) => m.centre_id === candidate)) {
+            return candidate
           }
         }
+        if (loadedMemberships.length === 1) {
+          return loadedMemberships[0].centre_id
+        }
+        return loadedMemberships[0].centre_id
+      })
+    },
+    []
+  )
 
-        if (isMountedRef.current) {
-          loadedUserIdRef.current = userId
-          setProfile(result.profile)
-          setProfileError(result.error)
-        }
+  const loadContextForUser = useCallback(
+    async (
+      userId: string,
+      options: { allowTriggerWait?: boolean; force?: boolean } = {}
+    ): Promise<AuthContextLoadResult> => {
+      const { allowTriggerWait = false, force = false } = options
 
-        return result
-      } finally {
-        if (inFlightRef.current?.userId === userId) {
-          inFlightRef.current = null
-        }
-        if (isMountedRef.current) {
-          setProfileLoading(false)
-        }
+      if (!force && inFlightRef.current?.userId === userId) {
+        return inFlightRef.current.promise
       }
-    })()
 
-    inFlightRef.current = { userId, promise: task }
-    return task
-  }
+      if (!force && loadedUserIdRef.current === userId) {
+        return { profile, memberships, error: profileError }
+      }
 
-  const refreshProfile = async () => {
+      if (isMountedRef.current) {
+        setProfileLoading(true)
+        setProfileError(null)
+      }
+
+      const task = (async (): Promise<AuthContextLoadResult> => {
+        try {
+          let result = await fetchUserAndMemberships(userId)
+
+          if (allowTriggerWait && result.error?.kind === 'not_found') {
+            for (let retry = 0; retry < 2; retry++) {
+              await new Promise((res) => setTimeout(res, 600))
+              if (!isMountedRef.current) break
+              result = await fetchUserAndMemberships(userId)
+              if (result.profile || result.error?.kind !== 'not_found') {
+                break
+              }
+            }
+          }
+
+          if (isMountedRef.current) {
+            loadedUserIdRef.current = userId
+            setProfile(result.profile)
+            setMemberships(result.memberships)
+            setProfileError(result.error)
+            syncDefaultActiveCentre(result.profile, result.memberships)
+          }
+
+          return result
+        } finally {
+          if (inFlightRef.current?.userId === userId) {
+            inFlightRef.current = null
+          }
+          if (isMountedRef.current) {
+            setProfileLoading(false)
+          }
+        }
+      })()
+
+      inFlightRef.current = { userId, promise: task }
+      return task
+    },
+    [memberships, profile, profileError, syncDefaultActiveCentre]
+  )
+
+  const refreshProfile = useCallback(async () => {
     if (!user) return
-    await loadProfileForUser(user.id, { force: true })
-  }
+    await loadContextForUser(user.id, { force: true })
+  }, [loadContextForUser, user])
 
   useEffect(() => {
     isMountedRef.current = true
 
     const initSession = async () => {
       try {
-        const { data: { session }, error } = await supabase.auth.getSession()
+        const {
+          data: { session: initialSession },
+          error,
+        } = await supabase.auth.getSession()
         if (error) {
-          console.error('Error getting initial session:', error)
+          console.error('[AuthContext] getSession error:', error)
         }
         if (!isMountedRef.current) return
 
-        setSession(session ?? null)
-        setUser(session?.user ?? null)
+        setSession(initialSession ?? null)
+        setUser(initialSession?.user ?? null)
 
-        if (session?.user) {
-          await loadProfileForUser(session.user.id, { allowTriggerWait: true })
+        if (initialSession?.user) {
+          await loadContextForUser(initialSession.user.id, { allowTriggerWait: true })
         }
       } catch (err) {
-        console.error('Session initialization error:', err)
+        console.error('[AuthContext] initSession error:', err)
       } finally {
         if (isMountedRef.current) {
           setLoading(false)
@@ -206,59 +284,84 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     initSession()
 
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(
-      async (event, nextSession) => {
-        if (!isMountedRef.current) return
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange(async (event, nextSession) => {
+      if (!isMountedRef.current) return
 
-        setSession(nextSession)
-        setUser(nextSession?.user ?? null)
+      setSession(nextSession)
+      setUser(nextSession?.user ?? null)
 
-        if (event === 'SIGNED_OUT' || !nextSession?.user) {
-          loadedUserIdRef.current = null
-          inFlightRef.current = null
-          setProfile(null)
-          setProfileError(null)
-          setProfileLoading(false)
-          setLoading(false)
-          return
-        }
-
-        if (event === 'INITIAL_SESSION') {
-          // Handled by initSession() above; avoid duplicate parallel fetches.
-          return
-        }
-
-        if (event === 'SIGNED_IN') {
-          try {
-            await loadProfileForUser(nextSession.user.id, { allowTriggerWait: true })
-          } finally {
-            if (isMountedRef.current) {
-              setLoading(false)
-            }
-          }
-          return
-        }
-
-        if (event === 'USER_UPDATED') {
-          try {
-            await loadProfileForUser(nextSession.user.id, { force: true })
-          } finally {
-            if (isMountedRef.current) {
-              setLoading(false)
-            }
-          }
-          return
-        }
-
+      if (event === 'SIGNED_OUT' || !nextSession?.user) {
+        loadedUserIdRef.current = null
+        inFlightRef.current = null
+        setProfile(null)
+        setMemberships([])
+        setProfileError(null)
+        setProfileLoading(false)
         setLoading(false)
+        return
       }
-    )
+
+      if (event === 'INITIAL_SESSION') {
+        return
+      }
+
+      if (event === 'SIGNED_IN' || event === 'USER_UPDATED') {
+        try {
+          await loadContextForUser(nextSession.user.id, {
+            allowTriggerWait: event === 'SIGNED_IN',
+            force: event === 'USER_UPDATED',
+          })
+        } finally {
+          if (isMountedRef.current) {
+            setLoading(false)
+          }
+        }
+        return
+      }
+
+      setLoading(false)
+    })
 
     return () => {
       isMountedRef.current = false
       subscription.unsubscribe()
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  const setActiveCentre = useCallback(
+    (centreId: string) => {
+      setActiveCentreId(centreId)
+      try {
+        localStorage.setItem(ACTIVE_CENTRE_STORAGE_KEY, centreId)
+      } catch {
+        // Ignore storage errors in restricted environments
+      }
+      if (user) {
+        supabase
+          .from('profiles')
+          .update({ last_centre_id: centreId })
+          .eq('id', user.id)
+          .then(({ error }) => {
+            if (error) console.warn('[AuthContext] could not persist last_centre_id:', error.message)
+          })
+      }
+    },
+    [user]
+  )
+
+  const selectCentreBySlug = useCallback(
+    (slug: string): CentreMembershipWithCentre | null => {
+      const match = memberships.find((m) => m.centre?.slug === slug) ?? null
+      if (match && match.centre_id !== activeCentreId) {
+        setActiveCentre(match.centre_id)
+      }
+      return match
+    },
+    [activeCentreId, memberships, setActiveCentre]
+  )
 
   const signInWithGoogle = async () => {
     const { error } = await supabase.auth.signInWithOAuth({
@@ -274,19 +377,85 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (error) throw error
   }
 
+  const signInWithEmail = async (email: string, password: string) => {
+    const { error } = await supabase.auth.signInWithPassword({
+      email: email.trim(),
+      password,
+    })
+    if (error) throw error
+  }
+
+  const signUpWithEmail = async ({ email, password, fullName }: SignUpWithEmailInput) => {
+    const { data, error } = await supabase.auth.signUp({
+      email: email.trim(),
+      password,
+      options: {
+        emailRedirectTo: `${window.location.origin}/auth/callback`,
+        data: fullName ? { full_name: fullName.trim() } : undefined,
+      },
+    })
+    if (error) throw error
+    return {
+      needsEmailVerification: !data.session,
+    }
+  }
+
+  const resendVerificationEmail = async (email: string) => {
+    const { error } = await supabase.auth.resend({
+      type: 'signup',
+      email: email.trim(),
+      options: {
+        emailRedirectTo: `${window.location.origin}/auth/callback`,
+      },
+    })
+    if (error) throw error
+  }
+
+  const resetPasswordForEmail = async (email: string) => {
+    const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
+      redirectTo: `${window.location.origin}/reset-password`,
+    })
+    if (error) throw error
+  }
+
+  const updatePassword = async (newPassword: string) => {
+    const { error } = await supabase.auth.updateUser({ password: newPassword })
+    if (error) throw error
+  }
+
   const signOut = async () => {
     const { error } = await supabase.auth.signOut()
     if (error) throw error
     loadedUserIdRef.current = null
     inFlightRef.current = null
     setProfile(null)
+    setMemberships([])
+    setActiveCentreId(null)
     setProfileError(null)
     setProfileLoading(false)
+    try {
+      localStorage.removeItem(ACTIVE_CENTRE_STORAGE_KEY)
+    } catch {
+      // Ignore storage errors
+    }
   }
 
-  const isAdmin = profile?.role === 'admin'
-  const isStudent = profile?.role === 'student'
-  const isApproved = profile?.account_status === 'active'
+  const activeMembership = useMemo(
+    () => memberships.find((m) => m.centre_id === activeCentreId) ?? memberships[0] ?? null,
+    [activeCentreId, memberships]
+  )
+
+  const activeCentre = activeMembership?.centre ?? null
+  const isEmailVerified = Boolean(user?.email_confirmed_at)
+  const isSuperAdmin = profile?.platform_role === 'super_admin'
+  const isCentreAdmin = activeMembership?.role === 'centre_admin' && activeMembership.status === 'active'
+  const isTeacher = activeMembership?.role === 'teacher' && activeMembership.status === 'active'
+  const isStudent = activeMembership?.role === 'student' && activeMembership.status === 'active'
+
+  // Legacy compatibility flags (for un-migrated Phase 3 pages)
+  const isAdmin = isSuperAdmin || isCentreAdmin || profile?.role === 'admin'
+  const isApproved =
+    activeMembership?.status === 'active' || profile?.account_status === 'active'
 
   return (
     <AuthContext.Provider
@@ -294,15 +463,29 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         user,
         session,
         profile,
+        memberships,
+        activeMembership,
+        activeCentre,
         loading,
         profileLoading,
         profileError,
+        isEmailVerified,
+        isSuperAdmin,
+        isCentreAdmin,
+        isTeacher,
+        isStudent,
+        isAdmin,
+        isApproved,
         signInWithGoogle,
+        signInWithEmail,
+        signUpWithEmail,
+        resendVerificationEmail,
+        resetPasswordForEmail,
+        updatePassword,
         signOut,
         refreshProfile,
-        isAdmin,
-        isStudent,
-        isApproved,
+        setActiveCentre,
+        selectCentreBySlug,
       }}
     >
       {children}

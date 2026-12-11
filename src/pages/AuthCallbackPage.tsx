@@ -1,12 +1,15 @@
 import { useEffect, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { useAuth } from '../contexts/AuthContext'
+import { resolvePostLoginPath, ROUTES } from '../lib/authRouting'
 import { supabase } from '../lib/supabase'
 import LoadingSpinner from '../components/LoadingSpinner'
 
 export default function AuthCallbackPage() {
   const navigate = useNavigate()
-  // Guard against double-navigation
+  const { user, profile, memberships, loading, profileLoading, refreshProfile } = useAuth()
   const navigated = useRef(false)
+  const refreshTriggered = useRef(false)
 
   useEffect(() => {
     const goTo = (path: string, state?: Record<string, string>) => {
@@ -16,7 +19,6 @@ export default function AuthCallbackPage() {
       }
     }
 
-    // Check for OAuth errors returned in URL query or hash before waiting
     const searchParams = new URLSearchParams(window.location.search)
     const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''))
     const oauthError =
@@ -26,52 +28,58 @@ export default function AuthCallbackPage() {
       hashParams.get('error')
 
     if (oauthError) {
-      goTo('/login', { oauthError })
+      goTo(ROUTES.login, { oauthError })
       return
     }
 
-    // 1️⃣ Listen for the SIGNED_IN event that Supabase fires after exchanging
-    //    the OAuth code/hash in the URL. This is the most reliable signal.
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
-      if ((event === 'SIGNED_IN' || event === 'INITIAL_SESSION') && session?.user) {
-        goTo('/student/dashboard')
-      } else if (
-        (event === 'SIGNED_OUT' || event === 'TOKEN_REFRESHED') && !session
-      ) {
-        goTo('/login')
-      }
-    })
-
-    // 2️⃣ Also try getSession() — handles the case where Supabase already
-    //    exchanged the token before our listener attached (e.g. fast redirects).
-    supabase.auth.getSession().then(({ data: { session }, error }) => {
-      if (error) {
-        goTo('/login', { oauthError: error.message })
-        return
-      }
-      if (session?.user) {
-        goTo('/student/dashboard')
-      }
-    })
-
-    // 3️⃣ Safety-net: if nothing resolved in 15 s, redirect to login.
-    const timeout = setTimeout(
-      () => goTo('/login', { oauthError: 'লগইন সময়সীমা শেষ হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।' }),
-      15000
-    )
-
-    return () => {
-      subscription.unsubscribe()
-      clearTimeout(timeout)
+    if (searchParams.get('type') === 'recovery' || hashParams.get('type') === 'recovery') {
+      goTo(ROUTES.resetPassword)
+      return
     }
+
+    const timeout = setTimeout(() => {
+      if (!navigated.current) {
+        goTo(ROUTES.login, {
+          oauthError: 'Authentication timed out. Please try signing in again.',
+        })
+      }
+    }, 15000)
+
+    return () => clearTimeout(timeout)
   }, [navigate])
+
+  useEffect(() => {
+    if (navigated.current || loading || profileLoading) return
+
+    if (!user) {
+      supabase.auth.getSession().then(({ data }) => {
+        if (!data.session && !navigated.current) {
+          navigated.current = true
+          navigate(ROUTES.login, { replace: true })
+        }
+      })
+      return
+    }
+
+    if (!profile && !refreshTriggered.current) {
+      refreshTriggered.current = true
+      refreshProfile()
+      return
+    }
+
+    if (profile) {
+      navigated.current = true
+      const dest = resolvePostLoginPath(profile, memberships, { preferLastCentre: true })
+      navigate(dest, { replace: true })
+    }
+  }, [user, profile, memberships, loading, profileLoading, navigate, refreshProfile])
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-cream-100">
       <div className="text-center">
         <LoadingSpinner size="lg" />
-        <p className="bengali text-brand-dark/60 mt-6">লগইন হচ্ছে, একটু অপেক্ষা করুন...</p>
-        <p className="text-xs text-brand-dark/40 mt-2">Authenticating with Google...</p>
+        <p className="bengali text-brand-dark/60 mt-6">সাইন ইন যাচাই হচ্ছে, অনুগ্রহ করে অপেক্ষা করুন...</p>
+        <p className="text-xs text-brand-dark/40 mt-2">Completing Shikkhangon authentication...</p>
       </div>
     </div>
   )
