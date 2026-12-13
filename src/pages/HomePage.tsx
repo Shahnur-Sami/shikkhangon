@@ -189,12 +189,12 @@ export default function HomePage() {
       {/* HERO SECTION */}
       <section className="relative overflow-hidden border-b border-cream-200 dark:border-zinc-800">
         <div className="vector-bg absolute inset-0 pointer-events-none" />
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 lg:py-24 relative z-10">
-          <div className="grid lg:grid-cols-12 gap-12 items-center">
-            <div className="lg:col-span-7">
-              <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white dark:bg-zinc-900 border border-cream-300 dark:border-zinc-700 text-xs font-semibold mb-6 shadow-sm">
-                <Sparkles size={14} className="text-brand-red" />
-                <span className={bnClass}>
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 sm:py-16 lg:py-24 relative z-10">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
+            <div className="min-w-0 lg:col-span-7">
+              <div className="inline-flex items-center gap-2 px-3 sm:px-3.5 py-1.5 rounded-2xl sm:rounded-full bg-white dark:bg-zinc-900 border border-cream-300 dark:border-zinc-700 text-xs font-semibold mb-5 sm:mb-6 shadow-sm max-w-full min-w-0">
+                <Sparkles size={14} className="text-brand-red flex-shrink-0" />
+                <span className={`min-w-0 leading-snug break-words ${bnClass}`}>
                   {t(
                     'Built for Coaching Centres Across Bangladesh',
                     'বাংলাদেশের কোচিং সেন্টারগুলোর জন্য আধুনিক SaaS প্ল্যাটফর্ম'
@@ -202,104 +202,126 @@ export default function HomePage() {
                 </span>
               </div>
 
-              <h1 className={`text-4xl sm:text-5xl lg:text-6xl font-extrabold tracking-tight leading-[1.12] mb-5 ${bnClass}`}>
+              <h1 className={`text-3xl sm:text-5xl lg:text-6xl font-extrabold tracking-tight leading-[1.2] sm:leading-[1.12] mb-5 break-words ${bnClass}`}>
                 {t('Run Your Entire Coaching Centre on ', 'আপনার পুরো কোচিং সেন্টার পরিচালনা করুন ')}
                 <span className="text-brand-red">
                   {lang === 'bn' ? BRAND.nameBn : BRAND.nameEn}
                 </span>
               </h1>
 
-              <p className={`text-lg text-brand-dark/75 dark:text-zinc-300 leading-relaxed max-w-2xl mb-8 ${bnClass}`}>
+              <p className={`text-base sm:text-lg text-brand-dark/75 dark:text-zinc-300 leading-relaxed max-w-2xl mb-7 sm:mb-8 break-words ${bnClass}`}>
                 {t(
                   'A secure multi-tenant platform where small, medium, and large coaching institutes manage students, teachers, batches, study materials, assignments, notices, and growth from one clean dashboard.',
                   'ছোট, মাঝারি ও বড় কোচিং সেন্টারের শিক্ষার্থী, শিক্ষক, ব্যাচ, স্টাডি ম্যাটেরিয়াল, অ্যাসাইনমেন্ট ও নোটিশ পরিচালনা করুন একটি সুরক্ষিত ও সহজ প্ল্যাটফর্ম থেকে।'
                 )}
               </p>
 
-              <div className="flex flex-wrap gap-3.5 mb-8">
-                <Link to="/register-centre" className="btn-primary text-base">
-                  <Building2 size={18} />
-                  <span className={bnClass}>{t('Register Your Coaching Centre', 'কোচিং সেন্টার নিবন্ধন করুন')}</span>
-                  <ArrowRight size={17} />
+              <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-3 sm:gap-3.5 mb-8">
+                <Link to="/register-centre" className="btn-primary w-full sm:w-auto px-4 sm:px-6 text-sm sm:text-base text-center min-w-0">
+                  <Building2 size={18} className="flex-shrink-0" />
+                  <span className={`break-words ${bnClass}`}>{t('Register Your Coaching Centre', 'কোচিং সেন্টার নিবন্ধন করুন')}</span>
+                  <ArrowRight size={17} className="flex-shrink-0" />
                 </Link>
-                <Link to="/pricing" className="btn-outline text-base">
-                  <CreditCard size={18} />
-                  <span className={bnClass}>{t('View Plans (From ৳399/mo)', 'প্যাকেজ দেখুন (৳৩৯৯ থেকে)')}</span>
+                <Link to="/pricing" className="btn-outline w-full sm:w-auto px-4 sm:px-6 text-sm sm:text-base text-center min-w-0">
+                  <CreditCard size={18} className="flex-shrink-0" />
+                  <span className={`break-words ${bnClass}`}>{t('View Plans (From ৳399/mo)', 'প্যাকেজ দেখুন (৳৩৯৯ থেকে)')}</span>
                 </Link>
                 <Link
                   to="/login"
-                  className="inline-flex items-center px-4 py-3 text-sm font-semibold text-brand-dark/80 dark:text-zinc-300 hover:text-brand-red"
+                  className="inline-flex items-center justify-center sm:justify-start px-3 sm:px-4 py-2.5 sm:py-3 text-sm font-semibold text-brand-dark/80 dark:text-zinc-300 hover:text-brand-red text-center"
                 >
                   {t('Already registered? Login →', 'অ্যাকাউন্ট আছে? লগইন →')}
                 </Link>
               </div>
 
-              <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs font-medium text-brand-dark/65 dark:text-zinc-400">
-                <span className="inline-flex items-center gap-1.5">
-                  <CheckCircle2 size={14} className="text-green-600" />
-                  {t('14-Day Free Trial', '১৪ দিনের ফ্রি ট্রায়াল')}
+              <div className="flex flex-wrap items-center gap-x-5 sm:gap-x-6 gap-y-2.5 text-[13px] font-medium text-brand-dark/75 dark:text-zinc-300">
+                <span className="inline-flex items-center gap-2 min-w-0 max-w-full py-0.5 leading-normal">
+                  <CheckCircle2 size={15} className="text-green-600 flex-shrink-0" />
+                  <span
+                    className={`min-w-0 leading-normal break-words ${
+                      lang === 'bn' ? "font-['Noto_Sans_Bengali','Nirmala_UI',system-ui,sans-serif]" : ''
+                    }`}
+                  >
+                    {t('14-Day Free Trial', '১৪ দিনের ফ্রি ট্রায়াল')}
+                  </span>
                 </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <Lock size={14} className="text-brand-red" />
-                  {t('Database-Enforced Tenant Isolation', 'সুরক্ষিত ডেটাবেজ আইসোলেশন')}
+                <span className="inline-flex items-center gap-2 min-w-0 max-w-full py-0.5 leading-normal">
+                  <Lock size={15} className="text-brand-red flex-shrink-0" />
+                  <span
+                    className={`min-w-0 leading-normal break-words ${
+                      lang === 'bn' ? "font-['Noto_Sans_Bengali','Nirmala_UI',system-ui,sans-serif]" : ''
+                    }`}
+                  >
+                    {t('Database-Enforced Tenant Isolation', 'সুরক্ষিত ডেটাবেজ আইসোলেশন')}
+                  </span>
                 </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <Users size={14} className="text-blue-600" />
-                  {t('Admin, Teacher & Student Portals', 'অ্যাডমিন, শিক্ষক ও শিক্ষার্থী পোর্টাল')}
+                <span className="inline-flex items-center gap-2 min-w-0 max-w-full py-0.5 leading-normal">
+                  <Users size={15} className="text-blue-600 flex-shrink-0" />
+                  <span
+                    className={`min-w-0 leading-normal break-words ${
+                      lang === 'bn' ? "font-['Noto_Sans_Bengali','Nirmala_UI',system-ui,sans-serif]" : ''
+                    }`}
+                  >
+                    {t('Admin, Teacher & Student Portals', 'অ্যাডমিন, শিক্ষক ও শিক্ষার্থী পোর্টাল')}
+                  </span>
                 </span>
               </div>
             </div>
 
             {/* SaaS Architecture Preview Panel */}
-            <div className="lg:col-span-5">
-              <div className="card shadow-xl border-cream-300 dark:border-zinc-800 space-y-4">
-                <div className="flex items-center justify-between border-b border-cream-200 dark:border-zinc-800 pb-3">
-                  <div>
-                    <p className="text-xs font-semibold uppercase tracking-wider text-brand-red">
+            <div className="min-w-0 lg:col-span-5">
+              <div className="card p-4 sm:p-6 shadow-xl border-cream-300 dark:border-zinc-800 space-y-4 min-w-0">
+                <div className="flex flex-wrap items-start sm:items-center justify-between gap-2.5 border-b border-cream-200 dark:border-zinc-800 pb-3">
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-semibold uppercase tracking-wider text-brand-red break-words">
                       {BRAND.nameEn} · <span className="bengali">{BRAND.nameBn}</span>
                     </p>
-                    <h2 className="font-bold text-base">
+                    <h2 className={`font-bold text-base break-words ${bnClass}`}>
                       {t('Multi-Tenant Workspace Architecture', 'মাল্টি-টেন্যান্ট ওয়ার্কস্পেস')}
                     </h2>
                   </div>
-                  <span className="badge-cream text-xs">BDT (৳)</span>
+                  <span className="badge-cream text-xs flex-shrink-0 whitespace-nowrap">BDT (৳)</span>
                 </div>
 
-                {[
-                  {
-                    icon: Building2,
-                    title: t('Independent Centre Environments', 'স্বতন্ত্র সেন্টার এনভায়রনমেন্ট'),
-                    sub: '/c/:slug/admin · /teacher · /student',
-                  },
-                  {
-                    icon: GraduationCap,
-                    title: t('Role-Based Access Control', 'ভূমিকাভিত্তিক অ্যাক্সেস কন্ট্রোল'),
-                    sub: 'Super Admin · Centre Admin · Teacher · Student',
-                  },
-                  {
-                    icon: Lock,
-                    title: t('Private Document & Submission Storage', 'প্রাইভেট ফাইল ও সাবমিশন স্টোরেজ'),
-                    sub: '{centre_id}/materials/... · {centre_id}/submissions/...',
-                  },
-                  {
-                    icon: Award,
-                    title: t('Transparent Subscription Tiers', 'সাশ্রয়ী সাবস্ক্রিপশন প্ল্যান'),
-                    sub: 'Starter ৳399 · Professional ৳799 · Business ৳1,499',
-                  },
-                ].map((row) => (
-                  <div
-                    key={row.title}
-                    className="flex items-start gap-3 p-3 rounded-xl bg-cream-50 dark:bg-zinc-950 border border-cream-200 dark:border-zinc-800"
-                  >
-                    <div className="w-9 h-9 rounded-lg bg-brand-red/10 text-brand-red flex items-center justify-center flex-shrink-0">
-                      <row.icon size={18} />
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-3">
+                  {[
+                    {
+                      icon: Building2,
+                      title: t('Independent Centre Environments', 'স্বতন্ত্র সেন্টার এনভায়রনমেন্ট'),
+                      sub: '/c/:slug/admin · /teacher · /student',
+                    },
+                    {
+                      icon: GraduationCap,
+                      title: t('Role-Based Access Control', 'ভূমিকাভিত্তিক অ্যাক্সেস কন্ট্রোল'),
+                      sub: 'Super Admin · Centre Admin · Teacher · Student',
+                    },
+                    {
+                      icon: Lock,
+                      title: t('Private Document & Submission Storage', 'প্রাইভেট ফাইল ও সাবমিশন স্টোরেজ'),
+                      sub: '{centre_id}/materials/... · {centre_id}/submissions/...',
+                    },
+                    {
+                      icon: Award,
+                      title: t('Transparent Subscription Tiers', 'সাশ্রয়ী সাবস্ক্রিপশন প্ল্যান'),
+                      sub: 'Starter ৳399 · Professional ৳799 · Business ৳1,499',
+                    },
+                  ].map((row) => (
+                    <div
+                      key={row.title}
+                      className="flex items-start gap-3 p-3 rounded-xl bg-cream-50 dark:bg-zinc-950 border border-cream-200 dark:border-zinc-800 min-w-0"
+                    >
+                      <div className="w-9 h-9 rounded-lg bg-brand-red/10 text-brand-red flex items-center justify-center flex-shrink-0">
+                        <row.icon size={18} />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className={`text-sm font-semibold break-words ${bnClass}`}>{row.title}</p>
+                        <p className="text-xs text-brand-dark/55 dark:text-zinc-400 font-mono break-words [overflow-wrap:anywhere]">
+                          {row.sub}
+                        </p>
+                      </div>
                     </div>
-                    <div className="min-w-0">
-                      <p className={`text-sm font-semibold ${bnClass}`}>{row.title}</p>
-                      <p className="text-xs text-brand-dark/55 dark:text-zinc-400 font-mono truncate">{row.sub}</p>
-                    </div>
-                  </div>
-                ))}
+                  ))}
+                </div>
               </div>
             </div>
           </div>
