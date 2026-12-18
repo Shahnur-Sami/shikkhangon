@@ -1,4 +1,9 @@
-import type { CentreMembershipWithCentre, CentreRole, Profile } from '../types/database'
+import type {
+  CentreMembershipWithCentre,
+  CentreRole,
+  CoachingCentre,
+  Profile,
+} from '../types/database'
 
 export const ROUTES = {
   home: '/',
@@ -75,4 +80,100 @@ export function hasRequiredCentreRole(
   if (!membership) return false
   if (membership.status !== 'active') return false
   return allowedRoles.includes(membership.role)
+}
+
+export type CentreRouteDecision =
+  | { status: 'loading' }
+  | { status: 'redirect_login' }
+  | { status: 'redirect_select_centre' }
+  | { status: 'blocked_suspended_membership'; membership: CentreMembershipWithCentre }
+  | { status: 'blocked_pending_membership'; membership: CentreMembershipWithCentre }
+  | { status: 'redirect_portal'; destination: string; membership: CentreMembershipWithCentre }
+  | { status: 'blocked_centre_status'; membership: CentreMembershipWithCentre }
+  | { status: 'syncing_context'; membership: CentreMembershipWithCentre }
+  | { status: 'authorized'; membership: CentreMembershipWithCentre }
+
+export interface EvaluateCentreRouteParams {
+  loading: boolean
+  profileLoading: boolean
+  hasUser: boolean
+  slug: string | undefined
+  memberships: CentreMembershipWithCentre[]
+  activeCentre: Pick<CoachingCentre, 'id' | 'slug'> | null
+  activeMembership: Pick<CentreMembershipWithCentre, 'id' | 'centre_id' | 'role' | 'status'> | null
+  allowedRoles: CentreRole[]
+  allowPendingCentreForAdmin?: boolean
+}
+
+/**
+ * Pure authorization and context-synchronization state machine for /c/:slug/* routes.
+ * Enforces membership, role, and centre status checks BEFORE requesting activeCentre sync
+ * or allowing child routes (<Outlet />) to render.
+ */
+export function evaluateCentreRouteAccess(
+  params: EvaluateCentreRouteParams
+): CentreRouteDecision {
+  const {
+    loading,
+    profileLoading,
+    hasUser,
+    slug,
+    memberships,
+    activeCentre,
+    activeMembership,
+    allowedRoles,
+    allowPendingCentreForAdmin = false,
+  } = params
+
+  if (loading || profileLoading) {
+    return { status: 'loading' }
+  }
+
+  if (!hasUser) {
+    return { status: 'redirect_login' }
+  }
+
+  const membership = slug ? memberships.find((m) => m.centre?.slug === slug) ?? null : null
+  if (!slug || !membership || !membership.centre) {
+    return { status: 'redirect_select_centre' }
+  }
+
+  if (membership.status === 'suspended') {
+    return { status: 'blocked_suspended_membership', membership }
+  }
+
+  if (membership.status === 'pending') {
+    return { status: 'blocked_pending_membership', membership }
+  }
+
+  if (!hasRequiredCentreRole(membership, allowedRoles)) {
+    return {
+      status: 'redirect_portal',
+      destination: getCentrePortalPath(membership.centre.slug, membership.role),
+      membership,
+    }
+  }
+
+  const centreStatus = membership.centre.status
+  const canViewPending = allowPendingCentreForAdmin && centreStatus === 'pending_approval'
+  if (centreStatus !== 'active' && !canViewPending) {
+    return { status: 'blocked_centre_status', membership }
+  }
+
+  const isContextSynced = Boolean(
+    activeCentre &&
+      activeMembership &&
+      activeCentre.id === membership.centre_id &&
+      activeCentre.slug === slug &&
+      activeMembership.id === membership.id &&
+      activeMembership.centre_id === membership.centre_id &&
+      activeMembership.role === membership.role &&
+      activeMembership.status === 'active'
+  )
+
+  if (!isContextSynced) {
+    return { status: 'syncing_context', membership }
+  }
+
+  return { status: 'authorized', membership }
 }

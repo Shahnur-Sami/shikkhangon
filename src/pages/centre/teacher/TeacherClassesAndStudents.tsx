@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { AlertTriangle, Layers, Users } from 'lucide-react'
 import PortalShell from '../../../components/portal/PortalShell'
 import { useAuth } from '../../../contexts/AuthContext'
 import { supabase } from '../../../lib/supabase'
+import { StaleRequestGuard } from '../../../lib/requestGuard'
 import type { Batch, CentreClass, Subject, TeacherAssignment } from '../../../types/database'
 
 interface RosterItem {
@@ -23,10 +24,14 @@ export default function TeacherClassesAndStudents() {
   const [students, setStudents] = useState<RosterItem[]>([])
   const [loading, setLoading] = useState(true)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
+  const requestGuardRef = useRef<StaleRequestGuard | null>(null)
+  if (!requestGuardRef.current) requestGuardRef.current = new StaleRequestGuard()
 
   useEffect(() => {
     if (!activeCentre || !activeMembership) return
+    const guard = requestGuardRef.current!
     const load = async () => {
+      const req = guard.begin()
       setLoading(true)
       setErrorMsg(null)
       try {
@@ -46,6 +51,7 @@ export default function TeacherClassesAndStudents() {
             .eq('centre_id', activeCentre.id)
             .eq('status', 'active'),
         ])
+        if (!req.isCurrent()) return
         const err = [taRes, cRes, bRes, sRes, stRes].find((r) => r.error)?.error
         if (err) throw err
         setAssignments((taRes.data as TeacherAssignment[]) || [])
@@ -54,12 +60,18 @@ export default function TeacherClassesAndStudents() {
         setSubjects((sRes.data as Subject[]) || [])
         setStudents((stRes.data as unknown as RosterItem[]) || [])
       } catch (err) {
+        if (!req.isCurrent()) return
         setErrorMsg(err instanceof Error ? err.message : 'Unable to load assigned classes')
       } finally {
-        setLoading(false)
+        if (req.isCurrent()) {
+          setLoading(false)
+        }
       }
     }
     load()
+    return () => {
+      guard.invalidate()
+    }
   }, [activeCentre, activeMembership])
 
   return (

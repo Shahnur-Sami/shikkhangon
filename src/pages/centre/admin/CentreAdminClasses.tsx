@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertTriangle, Layers, Plus, Trash2 } from 'lucide-react'
 import toast from 'react-hot-toast'
 import PortalShell from '../../../components/portal/PortalShell'
 import ConfirmModal from '../../../components/ConfirmModal'
 import { useAuth } from '../../../contexts/AuthContext'
 import { supabase } from '../../../lib/supabase'
+import { StaleRequestGuard } from '../../../lib/requestGuard'
 import type { Batch, CentreClass } from '../../../types/database'
 
 export default function CentreAdminClasses() {
@@ -14,12 +15,15 @@ export default function CentreAdminClasses() {
   const [loading, setLoading] = useState(true)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<{ type: 'class' | 'batch'; id: string; name: string } | null>(null)
+  const requestGuardRef = useRef<StaleRequestGuard | null>(null)
+  if (!requestGuardRef.current) requestGuardRef.current = new StaleRequestGuard()
 
   const [classForm, setClassForm] = useState({ name: '', name_bn: '', level: 'Academic' as CentreClass['level'] })
   const [batchForm, setBatchForm] = useState({ class_id: '', name: '', schedule_summary: '', room_or_link: '' })
 
   const fetchAll = useCallback(async () => {
     if (!activeCentre) return
+    const req = requestGuardRef.current!.begin()
     setLoading(true)
     setErrorMsg(null)
     try {
@@ -27,6 +31,7 @@ export default function CentreAdminClasses() {
         supabase.from('classes').select('*').eq('centre_id', activeCentre.id).order('display_order'),
         supabase.from('batches').select('*').eq('centre_id', activeCentre.id).order('created_at'),
       ])
+      if (!req.isCurrent()) return
       if (cRes.error) throw cRes.error
       if (bRes.error) throw bRes.error
       const cls = (cRes.data as CentreClass[]) || []
@@ -36,14 +41,21 @@ export default function CentreAdminClasses() {
         setBatchForm((f) => ({ ...f, class_id: cls[0].id }))
       }
     } catch (err) {
+      if (!req.isCurrent()) return
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load classes & batches')
     } finally {
-      setLoading(false)
+      if (req.isCurrent()) {
+        setLoading(false)
+      }
     }
   }, [activeCentre, batchForm.class_id])
 
   useEffect(() => {
+    const guard = requestGuardRef.current!
     fetchAll()
+    return () => {
+      guard.invalidate()
+    }
   }, [fetchAll])
 
   const addClass = async (e: React.FormEvent) => {

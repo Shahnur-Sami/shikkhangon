@@ -297,9 +297,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         inFlightRef.current = null
         setProfile(null)
         setMemberships([])
+        setActiveCentreId(null)
         setProfileError(null)
         setProfileLoading(false)
         setLoading(false)
+        try {
+          localStorage.removeItem(ACTIVE_CENTRE_STORAGE_KEY)
+        } catch {
+          // Ignore storage errors
+        }
         return
       }
 
@@ -355,7 +361,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const selectCentreBySlug = useCallback(
     (slug: string): CentreMembershipWithCentre | null => {
       const match = memberships.find((m) => m.centre?.slug === slug) ?? null
-      if (match && match.centre_id !== activeCentreId) {
+      if (!match || match.status !== 'active') {
+        return null
+      }
+      if (match.centre_id !== activeCentreId) {
         setActiveCentre(match.centre_id)
       }
       return match

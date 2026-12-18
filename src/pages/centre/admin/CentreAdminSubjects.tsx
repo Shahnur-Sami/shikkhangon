@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertTriangle, BookOpen, Plus, Trash2 } from 'lucide-react'
 import toast from 'react-hot-toast'
 import PortalShell from '../../../components/portal/PortalShell'
 import { useAuth } from '../../../contexts/AuthContext'
 import { supabase } from '../../../lib/supabase'
+import { StaleRequestGuard } from '../../../lib/requestGuard'
 import type { CentreClass, Subject } from '../../../types/database'
 
 export default function CentreAdminSubjects() {
@@ -13,9 +14,12 @@ export default function CentreAdminSubjects() {
   const [loading, setLoading] = useState(true)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [form, setForm] = useState({ name_en: '', name_bn: '', class_id: '', description: '' })
+  const requestGuardRef = useRef<StaleRequestGuard | null>(null)
+  if (!requestGuardRef.current) requestGuardRef.current = new StaleRequestGuard()
 
   const fetchAll = useCallback(async () => {
     if (!activeCentre) return
+    const req = requestGuardRef.current!.begin()
     setLoading(true)
     setErrorMsg(null)
     try {
@@ -23,19 +27,27 @@ export default function CentreAdminSubjects() {
         supabase.from('subjects').select('*').eq('centre_id', activeCentre.id).order('display_order'),
         supabase.from('classes').select('*').eq('centre_id', activeCentre.id).order('display_order'),
       ])
+      if (!req.isCurrent()) return
       if (sRes.error) throw sRes.error
       if (cRes.error) throw cRes.error
       setSubjects((sRes.data as Subject[]) || [])
       setClasses((cRes.data as CentreClass[]) || [])
     } catch (err) {
+      if (!req.isCurrent()) return
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load subjects')
     } finally {
-      setLoading(false)
+      if (req.isCurrent()) {
+        setLoading(false)
+      }
     }
   }, [activeCentre])
 
   useEffect(() => {
+    const guard = requestGuardRef.current!
     fetchAll()
+    return () => {
+      guard.invalidate()
+    }
   }, [fetchAll])
 
   const handleAdd = async (e: React.FormEvent) => {

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
   AlertTriangle,
@@ -15,6 +15,7 @@ import PortalShell from '../../../components/portal/PortalShell'
 import { useAuth } from '../../../contexts/AuthContext'
 import { useLanguage } from '../../../contexts/LanguageContext'
 import { supabase } from '../../../lib/supabase'
+import { StaleRequestGuard } from '../../../lib/requestGuard'
 import CentreOnboardingView from '../CentreOnboardingView'
 
 export default function CentreAdminDashboard() {
@@ -22,6 +23,8 @@ export default function CentreAdminDashboard() {
   const { t } = useLanguage()
   const [loading, setLoading] = useState(true)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
+  const requestGuardRef = useRef<StaleRequestGuard | null>(null)
+  if (!requestGuardRef.current) requestGuardRef.current = new StaleRequestGuard()
   const [stats, setStats] = useState({
     students: 0,
     teachers: 0,
@@ -35,7 +38,9 @@ export default function CentreAdminDashboard() {
 
   useEffect(() => {
     if (!activeCentre || activeCentre.status !== 'active') return
+    const guard = requestGuardRef.current!
     const loadStats = async () => {
+      const req = guard.begin()
       setLoading(true)
       setErrorMsg(null)
       try {
@@ -49,6 +54,7 @@ export default function CentreAdminDashboard() {
           supabase.from('attendance_sessions').select('id', { count: 'exact', head: true }).eq('centre_id', activeCentre.id),
           supabase.from('admission_inquiries').select('id', { count: 'exact', head: true }).eq('centre_id', activeCentre.id).eq('status', 'new'),
         ])
+        if (!req.isCurrent()) return
         const err = res.find((r) => r.error)?.error
         if (err) throw err
         setStats({
@@ -62,12 +68,18 @@ export default function CentreAdminDashboard() {
           inquiries: res[7].count || 0,
         })
       } catch (err) {
+        if (!req.isCurrent()) return
         setErrorMsg(err instanceof Error ? err.message : 'Unable to load centre dashboard')
       } finally {
-        setLoading(false)
+        if (req.isCurrent()) {
+          setLoading(false)
+        }
       }
     }
     loadStats()
+    return () => {
+      guard.invalidate()
+    }
   }, [activeCentre])
 
   if (activeCentre && activeCentre.status === 'pending_approval') {

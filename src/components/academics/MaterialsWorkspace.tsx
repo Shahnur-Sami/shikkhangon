@@ -23,6 +23,7 @@ import {
   getPreviewKind,
   STORAGE_BUCKETS,
 } from '../../lib/storage'
+import { StaleRequestGuard } from '../../lib/requestGuard'
 import { STUDY_MATERIAL_ACCEPT, validateUploadFile } from '../../lib/fileSecurity'
 import { canTeacherEditOrDeleteMaterial } from '../../lib/permissions'
 import ConfirmModal from '../ConfirmModal'
@@ -73,6 +74,8 @@ export default function MaterialsWorkspace({ mode }: MaterialsWorkspaceProps) {
   } | null>(null)
   const [busyId, setBusyId] = useState<string | null>(null)
   const fileRef = useRef<HTMLInputElement>(null)
+  const requestGuardRef = useRef<StaleRequestGuard | null>(null)
+  if (!requestGuardRef.current) requestGuardRef.current = new StaleRequestGuard()
 
   const [form, setForm] = useState({
     title: '',
@@ -85,6 +88,7 @@ export default function MaterialsWorkspace({ mode }: MaterialsWorkspaceProps) {
 
   const fetchData = useCallback(async () => {
     if (!activeCentre) return
+    const req = requestGuardRef.current!.begin()
     setLoading(true)
     setErrorMsg(null)
     try {
@@ -117,6 +121,7 @@ export default function MaterialsWorkspace({ mode }: MaterialsWorkspaceProps) {
           : Promise.resolve({ data: [], error: null }),
       ])
 
+      if (!req.isCurrent()) return
       const firstErr = [matRes, clsRes, subRes, taRes].find((r) => r.error)?.error
       if (firstErr) throw firstErr
 
@@ -125,14 +130,21 @@ export default function MaterialsWorkspace({ mode }: MaterialsWorkspaceProps) {
       setSubjects((subRes.data as Subject[]) || [])
       setTeacherAssignments((taRes.data as TeacherAssignment[]) || [])
     } catch (err) {
+      if (!req.isCurrent()) return
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load study materials')
     } finally {
-      setLoading(false)
+      if (req.isCurrent()) {
+        setLoading(false)
+      }
     }
   }, [activeCentre, activeMembership, mode])
 
   useEffect(() => {
+    const guard = requestGuardRef.current!
     fetchData()
+    return () => {
+      guard.invalidate()
+    }
   }, [fetchData])
 
   const uploadableClasses = useMemo(() => {
@@ -277,6 +289,16 @@ export default function MaterialsWorkspace({ mode }: MaterialsWorkspaceProps) {
     }
   }
 
+  const previewGuardRef = useRef<StaleRequestGuard | null>(null)
+  if (!previewGuardRef.current) previewGuardRef.current = new StaleRequestGuard()
+
+  useEffect(() => {
+    const guard = previewGuardRef.current!
+    return () => {
+      guard.invalidate()
+    }
+  }, [activeCentre?.id])
+
   useEffect(() => {
     const currentUrl = previewItem?.url
     return () => {
@@ -292,6 +314,7 @@ export default function MaterialsWorkspace({ mode }: MaterialsWorkspaceProps) {
       await handleDownload(m)
       return
     }
+    const req = previewGuardRef.current!.begin()
     setBusyId(m.id)
     try {
       const result = await fetchValidatedPreview(
@@ -299,6 +322,10 @@ export default function MaterialsWorkspace({ mode }: MaterialsWorkspaceProps) {
         m.file_path,
         m.file_name
       )
+      if (!req.isCurrent()) {
+        if (result.status === 'preview') result.revoke()
+        return
+      }
       if (result.status === 'downloaded') {
         toast(
           t(
@@ -310,9 +337,13 @@ export default function MaterialsWorkspace({ mode }: MaterialsWorkspaceProps) {
       }
       setPreviewItem({ material: m, url: result.objectUrl, kind: result.kind })
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Preview unavailable')
+      if (req.isCurrent()) {
+        toast.error(err instanceof Error ? err.message : 'Preview unavailable')
+      }
     } finally {
-      setBusyId(null)
+      if (req.isCurrent()) {
+        setBusyId(null)
+      }
     }
   }
 

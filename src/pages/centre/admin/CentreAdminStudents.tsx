@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, CheckCircle2, Copy, Edit3, Plus, Search, UserX, Users, X } from 'lucide-react'
 import toast from 'react-hot-toast'
 import PortalShell from '../../../components/portal/PortalShell'
@@ -6,6 +6,7 @@ import ConfirmModal from '../../../components/ConfirmModal'
 import { useAuth } from '../../../contexts/AuthContext'
 import { useLanguage } from '../../../contexts/LanguageContext'
 import { supabase } from '../../../lib/supabase'
+import { StaleRequestGuard } from '../../../lib/requestGuard'
 import type { CentreClass, CentreMembership, MembershipStatus, Profile, StudentProfile } from '../../../types/database'
 
 interface StudentRow extends Omit<StudentProfile, 'profile'> {
@@ -44,9 +45,12 @@ export default function CentreAdminStudents() {
   })
 
   const [statusTarget, setStatusTarget] = useState<{ row: StudentRow; next: MembershipStatus } | null>(null)
+  const requestGuardRef = useRef<StaleRequestGuard | null>(null)
+  if (!requestGuardRef.current) requestGuardRef.current = new StaleRequestGuard()
 
   const fetchStudents = useCallback(async () => {
     if (!activeCentre) return
+    const req = requestGuardRef.current!.begin()
     setLoading(true)
     setErrorMsg(null)
     try {
@@ -63,19 +67,27 @@ export default function CentreAdminStudents() {
           .eq('is_active', true)
           .order('display_order'),
       ])
+      if (!req.isCurrent()) return
       if (stRes.error) throw stRes.error
       if (clsRes.error) throw clsRes.error
       setStudents((stRes.data as unknown as StudentRow[]) || [])
       setClasses((clsRes.data as CentreClass[]) || [])
     } catch (err) {
+      if (!req.isCurrent()) return
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load students')
     } finally {
-      setLoading(false)
+      if (req.isCurrent()) {
+        setLoading(false)
+      }
     }
   }, [activeCentre])
 
   useEffect(() => {
+    const guard = requestGuardRef.current!
     fetchStudents()
+    return () => {
+      guard.invalidate()
+    }
   }, [fetchStudents])
 
   const filtered = useMemo(() => {

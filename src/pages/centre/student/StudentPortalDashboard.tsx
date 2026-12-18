@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { AlertTriangle, Bell, BookOpen, CalendarCheck, FileText, Layers } from 'lucide-react'
 import PortalShell from '../../../components/portal/PortalShell'
 import { useAuth } from '../../../contexts/AuthContext'
 import { useLanguage } from '../../../contexts/LanguageContext'
 import { supabase } from '../../../lib/supabase'
+import { StaleRequestGuard } from '../../../lib/requestGuard'
 import type { StudentProfile } from '../../../types/database'
 
 export default function StudentPortalDashboard() {
@@ -13,6 +14,8 @@ export default function StudentPortalDashboard() {
   const [studentProfile, setStudentProfile] = useState<StudentProfile | null>(null)
   const [loading, setLoading] = useState(true)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
+  const requestGuardRef = useRef<StaleRequestGuard | null>(null)
+  if (!requestGuardRef.current) requestGuardRef.current = new StaleRequestGuard()
   const [counts, setCounts] = useState({
     enrollments: 0,
     materials: 0,
@@ -22,7 +25,9 @@ export default function StudentPortalDashboard() {
 
   useEffect(() => {
     if (!user || !activeCentre || !activeMembership) return
+    const guard = requestGuardRef.current!
     const load = async () => {
+      const req = guard.begin()
       setLoading(true)
       setErrorMsg(null)
       try {
@@ -55,6 +60,7 @@ export default function StudentPortalDashboard() {
             .eq('centre_id', activeCentre.id)
             .eq('is_published', true),
         ])
+        if (!req.isCurrent()) return
         const err = [spRes, enrRes, matRes, asgRes, notRes].find((r) => r.error)?.error
         if (err) throw err
         setStudentProfile((spRes.data as StudentProfile | null) ?? null)
@@ -65,12 +71,18 @@ export default function StudentPortalDashboard() {
           notices: notRes.count || 0,
         })
       } catch (err) {
+        if (!req.isCurrent()) return
         setErrorMsg(err instanceof Error ? err.message : 'Unable to load student dashboard')
       } finally {
-        setLoading(false)
+        if (req.isCurrent()) {
+          setLoading(false)
+        }
       }
     }
     load()
+    return () => {
+      guard.invalidate()
+    }
   }, [user, activeCentre, activeMembership])
 
   const slug = activeCentre?.slug || ''

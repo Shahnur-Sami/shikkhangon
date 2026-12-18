@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertTriangle, Bell, Check, Pin, Plus, Trash2 } from 'lucide-react'
 import toast from 'react-hot-toast'
 import { useAuth } from '../../contexts/AuthContext'
 import { useLanguage } from '../../contexts/LanguageContext'
 import { supabase } from '../../lib/supabase'
 import ConfirmModal from '../ConfirmModal'
+import { StaleRequestGuard } from '../../lib/requestGuard'
 import type { Notice } from '../../types/database'
 
 interface NoticesWorkspaceProps {
@@ -22,6 +23,8 @@ export default function NoticesWorkspace({ mode }: NoticesWorkspaceProps) {
   const [showForm, setShowForm] = useState(false)
   const [saving, setSaving] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<Notice | null>(null)
+  const requestGuardRef = useRef<StaleRequestGuard | null>(null)
+  if (!requestGuardRef.current) requestGuardRef.current = new StaleRequestGuard()
 
   const [form, setForm] = useState({
     title: '',
@@ -34,6 +37,7 @@ export default function NoticesWorkspace({ mode }: NoticesWorkspaceProps) {
 
   const fetchNotices = useCallback(async () => {
     if (!activeCentre || !user) return
+    const req = requestGuardRef.current!.begin()
     setLoading(true)
     setErrorMsg(null)
     try {
@@ -50,18 +54,26 @@ export default function NoticesWorkspace({ mode }: NoticesWorkspaceProps) {
           .eq('centre_id', activeCentre.id)
           .eq('user_id', user.id),
       ])
+      if (!req.isCurrent()) return
       if (nRes.error) throw nRes.error
       setNotices((nRes.data as Notice[]) || [])
       setReadIds(new Set(((rRes.data as Array<{ notice_id: string }>) || []).map((r) => r.notice_id)))
     } catch (err) {
+      if (!req.isCurrent()) return
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load notices')
     } finally {
-      setLoading(false)
+      if (req.isCurrent()) {
+        setLoading(false)
+      }
     }
   }, [activeCentre, user])
 
   useEffect(() => {
+    const guard = requestGuardRef.current!
     fetchNotices()
+    return () => {
+      guard.invalidate()
+    }
   }, [fetchNotices])
 
   const handleSave = async (e: React.FormEvent) => {

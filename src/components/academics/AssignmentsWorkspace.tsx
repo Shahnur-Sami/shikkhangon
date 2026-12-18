@@ -23,6 +23,7 @@ import {
 } from '../../lib/storage'
 import { ASSIGNMENT_ACCEPT, validateUploadFile } from '../../lib/fileSecurity'
 import ConfirmModal from '../ConfirmModal'
+import { StaleRequestGuard } from '../../lib/requestGuard'
 import SubmissionReviewModal from '../SubmissionReviewModal'
 import type {
   Assignment,
@@ -39,6 +40,8 @@ interface AssignmentsWorkspaceProps {
 export default function AssignmentsWorkspace({ mode }: AssignmentsWorkspaceProps) {
   const { user, activeCentre, activeMembership } = useAuth()
   const { lang, t } = useLanguage()
+  const requestGuardRef = useRef<StaleRequestGuard | null>(null)
+  if (!requestGuardRef.current) requestGuardRef.current = new StaleRequestGuard()
 
   const [assignments, setAssignments] = useState<Assignment[]>([])
   const [submissions, setSubmissions] = useState<AssignmentSubmission[]>([])
@@ -73,6 +76,7 @@ export default function AssignmentsWorkspace({ mode }: AssignmentsWorkspaceProps
 
   const fetchData = useCallback(async () => {
     if (!activeCentre || !user) return
+    const req = requestGuardRef.current!.begin()
     setLoading(true)
     setErrorMsg(null)
     try {
@@ -115,6 +119,7 @@ export default function AssignmentsWorkspace({ mode }: AssignmentsWorkspaceProps
           : Promise.resolve({ data: [], error: null }),
       ])
 
+      if (!req.isCurrent()) return
       const firstErr = [asgRes, subRes, clsRes, subjectRes, taRes].find((r) => r.error)?.error
       if (firstErr) throw firstErr
 
@@ -124,14 +129,21 @@ export default function AssignmentsWorkspace({ mode }: AssignmentsWorkspaceProps
       setSubjects((subjectRes.data as Subject[]) || [])
       setTeacherAssignments((taRes.data as TeacherAssignment[]) || [])
     } catch (err) {
+      if (!req.isCurrent()) return
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load assignments')
     } finally {
-      setLoading(false)
+      if (req.isCurrent()) {
+        setLoading(false)
+      }
     }
   }, [activeCentre, activeMembership, mode, user])
 
   useEffect(() => {
+    const guard = requestGuardRef.current!
     fetchData()
+    return () => {
+      guard.invalidate()
+    }
   }, [fetchData])
 
   const manageableClasses = useMemo(() => {

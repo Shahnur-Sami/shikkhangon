@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { AlertTriangle, Lock, Save } from 'lucide-react'
 import toast from 'react-hot-toast'
 import PortalShell from '../../../components/portal/PortalShell'
 import { useAuth } from '../../../contexts/AuthContext'
 import { supabase } from '../../../lib/supabase'
+import { StaleRequestGuard } from '../../../lib/requestGuard'
 import type { StudentProfile } from '../../../types/database'
 
 export default function StudentPortalProfile() {
@@ -12,6 +13,8 @@ export default function StudentPortalProfile() {
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
+  const requestGuardRef = useRef<StaleRequestGuard | null>(null)
+  if (!requestGuardRef.current) requestGuardRef.current = new StaleRequestGuard()
   const [form, setForm] = useState({
     full_name: '',
     phone: '',
@@ -22,7 +25,9 @@ export default function StudentPortalProfile() {
 
   useEffect(() => {
     if (!user || !activeCentre) return
+    const guard = requestGuardRef.current!
     const load = async () => {
+      const req = guard.begin()
       setLoading(true)
       setErrorMsg(null)
       try {
@@ -32,6 +37,7 @@ export default function StudentPortalProfile() {
           .eq('centre_id', activeCentre.id)
           .eq('user_id', user.id)
           .maybeSingle()
+        if (!req.isCurrent()) return
         if (error) throw error
         const sp = (data as StudentProfile | null) ?? null
         setStudentProfile(sp)
@@ -43,12 +49,18 @@ export default function StudentPortalProfile() {
           school_or_college: sp?.school_or_college || '',
         })
       } catch (err) {
+        if (!req.isCurrent()) return
         setErrorMsg(err instanceof Error ? err.message : 'Unable to load student profile')
       } finally {
-        setLoading(false)
+        if (req.isCurrent()) {
+          setLoading(false)
+        }
       }
     }
     load()
+    return () => {
+      guard.invalidate()
+    }
   }, [user, activeCentre, profile?.full_name, profile?.phone])
 
   const handleSave = async (e: React.FormEvent) => {

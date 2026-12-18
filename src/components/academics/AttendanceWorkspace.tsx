@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, CalendarCheck, CheckCircle2, Save } from 'lucide-react'
 import toast from 'react-hot-toast'
 import { useAuth } from '../../contexts/AuthContext'
 import { useLanguage } from '../../contexts/LanguageContext'
 import { supabase } from '../../lib/supabase'
+import { StaleRequestGuard } from '../../lib/requestGuard'
 import type {
   AttendanceRecord,
   AttendanceSession,
@@ -46,9 +47,12 @@ export default function AttendanceWorkspace({ mode }: AttendanceWorkspaceProps) 
   const [saving, setSaving] = useState(false)
   const [loading, setLoading] = useState(true)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
+  const requestGuardRef = useRef<StaleRequestGuard | null>(null)
+  if (!requestGuardRef.current) requestGuardRef.current = new StaleRequestGuard()
 
   const fetchData = useCallback(async () => {
     if (!activeCentre || !user) return
+    const req = requestGuardRef.current!.begin()
     setLoading(true)
     setErrorMsg(null)
     try {
@@ -80,6 +84,7 @@ export default function AttendanceWorkspace({ mode }: AttendanceWorkspaceProps) 
           .limit(20),
       ])
 
+      if (!req.isCurrent()) return
       const firstErr = [clsRes, batRes, taRes, sessRes].find((r) => r.error)?.error
       if (firstErr) throw firstErr
 
@@ -96,6 +101,7 @@ export default function AttendanceWorkspace({ mode }: AttendanceWorkspaceProps) 
           .eq('centre_id', activeCentre.id)
           .eq('student_membership_id', activeMembership.id)
           .order('created_at', { ascending: false })
+        if (!req.isCurrent()) return
         if (recErr) throw recErr
         setStudentRecords((recData as AttendanceRecord[]) || [])
       } else {
@@ -104,18 +110,26 @@ export default function AttendanceWorkspace({ mode }: AttendanceWorkspaceProps) 
           .select('student_membership_id, class_id, batch_id, membership:centre_memberships(id, user:profiles!centre_memberships_user_id_fkey(full_name, email))')
           .eq('centre_id', activeCentre.id)
           .eq('status', 'active')
+        if (!req.isCurrent()) return
         if (enrErr) throw enrErr
         setEnrollments((enrData as unknown as EnrolledStudentRow[]) || [])
       }
     } catch (err) {
+      if (!req.isCurrent()) return
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load attendance data')
     } finally {
-      setLoading(false)
+      if (req.isCurrent()) {
+        setLoading(false)
+      }
     }
   }, [activeCentre, activeMembership, mode, user])
 
   useEffect(() => {
+    const guard = requestGuardRef.current!
     fetchData()
+    return () => {
+      guard.invalidate()
+    }
   }, [fetchData])
 
   const allowedClasses = useMemo(() => {

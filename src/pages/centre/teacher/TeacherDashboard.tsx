@@ -1,16 +1,19 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { AlertTriangle, Bell, BookOpen, CalendarCheck, FileText, Layers } from 'lucide-react'
 import PortalShell from '../../../components/portal/PortalShell'
 import { useAuth } from '../../../contexts/AuthContext'
 import { useLanguage } from '../../../contexts/LanguageContext'
 import { supabase } from '../../../lib/supabase'
+import { StaleRequestGuard } from '../../../lib/requestGuard'
 
 export default function TeacherDashboard() {
   const { activeCentre, activeMembership } = useAuth()
   const { t } = useLanguage()
   const [loading, setLoading] = useState(true)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
+  const requestGuardRef = useRef<StaleRequestGuard | null>(null)
+  if (!requestGuardRef.current) requestGuardRef.current = new StaleRequestGuard()
   const [stats, setStats] = useState({
     assignedClasses: 0,
     materials: 0,
@@ -20,7 +23,9 @@ export default function TeacherDashboard() {
 
   useEffect(() => {
     if (!activeCentre || !activeMembership) return
+    const guard = requestGuardRef.current!
     const load = async () => {
+      const req = guard.begin()
       setLoading(true)
       setErrorMsg(null)
       try {
@@ -46,6 +51,7 @@ export default function TeacherDashboard() {
             .eq('centre_id', activeCentre.id)
             .eq('is_published', true),
         ])
+        if (!req.isCurrent()) return
         const err = res.find((r) => r.error)?.error
         if (err) throw err
         setStats({
@@ -55,12 +61,18 @@ export default function TeacherDashboard() {
           notices: res[3].count || 0,
         })
       } catch (err) {
+        if (!req.isCurrent()) return
         setErrorMsg(err instanceof Error ? err.message : 'Unable to load teacher dashboard')
       } finally {
-        setLoading(false)
+        if (req.isCurrent()) {
+          setLoading(false)
+        }
       }
     }
     load()
+    return () => {
+      guard.invalidate()
+    }
   }, [activeCentre, activeMembership])
 
   const slug = activeCentre?.slug || ''

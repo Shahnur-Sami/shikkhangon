@@ -2,7 +2,7 @@ import { useEffect } from 'react'
 import { Navigate, Outlet, useParams } from 'react-router-dom'
 import { AlertTriangle, ShieldAlert } from 'lucide-react'
 import { useAuth } from '../../contexts/AuthContext'
-import { getCentrePortalPath, hasRequiredCentreRole, ROUTES } from '../../lib/authRouting'
+import { evaluateCentreRouteAccess, ROUTES } from '../../lib/authRouting'
 import type { CentreRole } from '../../types/database'
 import LoadingSpinner from '../LoadingSpinner'
 
@@ -13,35 +13,58 @@ interface CentreRoleRouteProps {
 
 /**
  * Shared route guard for centre-scoped portals (/c/:slug/admin | teacher | student).
- * Validates centre membership, role authorization, and centre active status.
+ * Validates centre membership, role authorization, and centre active status BEFORE
+ * synchronizing activeCentre, and keeps <Outlet /> unmounted until activeCentre and
+ * activeMembership match the authorized :slug centre.
  */
 export default function CentreRoleRoute({
   allowedRoles,
   allowPendingCentreForAdmin = false,
 }: CentreRoleRouteProps) {
   const { slug } = useParams<{ slug: string }>()
-  const { user, loading, profileLoading, memberships, selectCentreBySlug, signOut } = useAuth()
+  const {
+    user,
+    loading,
+    profileLoading,
+    memberships,
+    activeCentre,
+    activeMembership,
+    selectCentreBySlug,
+    signOut,
+  } = useAuth()
 
-  const membership = slug ? memberships.find((m) => m.centre?.slug === slug) ?? null : null
+  const routeState = evaluateCentreRouteAccess({
+    loading,
+    profileLoading,
+    hasUser: Boolean(user),
+    slug,
+    memberships,
+    activeCentre,
+    activeMembership,
+    allowedRoles,
+    allowPendingCentreForAdmin,
+  })
 
   useEffect(() => {
-    if (slug && membership) {
+    if (routeState.status === 'syncing_context' && slug) {
       selectCentreBySlug(slug)
     }
-  }, [slug, membership, selectCentreBySlug])
+  }, [routeState.status, slug, selectCentreBySlug])
 
-  if (loading || profileLoading) return <LoadingSpinner />
-  if (!user) return <Navigate to={ROUTES.login} replace />
-  if (!slug || !membership) return <Navigate to={ROUTES.selectCentre} replace />
+  if (routeState.status === 'loading') return <LoadingSpinner />
+  if (routeState.status === 'redirect_login') return <Navigate to={ROUTES.login} replace />
+  if (routeState.status === 'redirect_select_centre') {
+    return <Navigate to={ROUTES.selectCentre} replace />
+  }
 
-  if (membership.status === 'suspended') {
+  if (routeState.status === 'blocked_suspended_membership') {
     return (
       <div className="min-h-screen flex items-center justify-center bg-cream-100 px-4">
         <div className="card max-w-md w-full text-center p-8">
           <ShieldAlert size={40} className="text-brand-red mx-auto mb-3" />
           <h2 className="text-xl font-bold text-brand-dark mb-2">Membership Suspended</h2>
           <p className="text-sm text-brand-dark/70 mb-5">
-            Your membership at <strong>{membership.centre.name}</strong> has been suspended. Please contact your centre administrator.
+            Your membership at <strong>{routeState.membership.centre.name}</strong> has been suspended. Please contact your centre administrator.
           </p>
           <button onClick={() => signOut()} className="btn-outline w-full justify-center text-sm">
             Sign Out
@@ -51,14 +74,14 @@ export default function CentreRoleRoute({
     )
   }
 
-  if (membership.status === 'pending') {
+  if (routeState.status === 'blocked_pending_membership') {
     return (
       <div className="min-h-screen flex items-center justify-center bg-cream-100 px-4">
         <div className="card max-w-md w-full text-center p-8">
           <AlertTriangle size={40} className="text-amber-600 mx-auto mb-3" />
           <h2 className="text-xl font-bold text-brand-dark mb-2">Membership Pending Approval</h2>
           <p className="text-sm text-brand-dark/70 mb-5">
-            Your access request for <strong>{membership.centre.name}</strong> is awaiting approval from the centre administrator.
+            Your access request for <strong>{routeState.membership.centre.name}</strong> is awaiting approval from the centre administrator.
           </p>
           <button onClick={() => signOut()} className="btn-outline w-full justify-center text-sm">
             Sign Out
@@ -68,13 +91,12 @@ export default function CentreRoleRoute({
     )
   }
 
-  if (!hasRequiredCentreRole(membership, allowedRoles)) {
-    return <Navigate to={getCentrePortalPath(membership.centre.slug, membership.role)} replace />
+  if (routeState.status === 'redirect_portal') {
+    return <Navigate to={routeState.destination} replace />
   }
 
-  const centreStatus = membership.centre.status
-  const canViewPending = allowPendingCentreForAdmin && centreStatus === 'pending_approval'
-  if (centreStatus !== 'active' && !canViewPending) {
+  if (routeState.status === 'blocked_centre_status') {
+    const centreStatus = routeState.membership.centre.status
     return (
       <div className="min-h-screen flex items-center justify-center bg-cream-100 px-4">
         <div className="card max-w-md w-full text-center p-8">
@@ -84,8 +106,8 @@ export default function CentreRoleRoute({
           </h2>
           <p className="text-sm text-brand-dark/70 mb-5">
             {centreStatus === 'pending_approval'
-              ? `${membership.centre.name} is awaiting Shikkhangon Super Admin verification.`
-              : `${membership.centre.name} is currently ${centreStatus}. Please contact Shikkhangon support.`}
+              ? `${routeState.membership.centre.name} is awaiting Shikkhangon Super Admin verification.`
+              : `${routeState.membership.centre.name} is currently ${centreStatus}. Please contact Shikkhangon support.`}
           </p>
           <button onClick={() => signOut()} className="btn-outline w-full justify-center text-sm">
             Sign Out
@@ -95,5 +117,9 @@ export default function CentreRoleRoute({
     )
   }
 
-  return <Outlet />
+  if (routeState.status === 'syncing_context') {
+    return <LoadingSpinner />
+  }
+
+  return <Outlet key={slug} />
 }

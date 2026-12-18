@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertTriangle, Copy, Eye, EyeOff, GraduationCap, Link2, Plus, Trash2 } from 'lucide-react'
 import toast from 'react-hot-toast'
 import PortalShell from '../../../components/portal/PortalShell'
 import { useAuth } from '../../../contexts/AuthContext'
 import { supabase } from '../../../lib/supabase'
+import { StaleRequestGuard } from '../../../lib/requestGuard'
 import type { Batch, CentreClass, CentreMembership, Profile, Subject, TeacherAssignment, TeacherProfile } from '../../../types/database'
 
 interface TeacherMemberRow extends CentreMembership {
@@ -20,6 +21,8 @@ export default function CentreAdminTeachers() {
   const [subjects, setSubjects] = useState<Subject[]>([])
   const [loading, setLoading] = useState(true)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
+  const requestGuardRef = useRef<StaleRequestGuard | null>(null)
+  if (!requestGuardRef.current) requestGuardRef.current = new StaleRequestGuard()
 
   const [inviteEmail, setInviteEmail] = useState('')
   const [inviteToken, setInviteToken] = useState<string | null>(null)
@@ -45,6 +48,7 @@ export default function CentreAdminTeachers() {
 
   const fetchAll = useCallback(async () => {
     if (!activeCentre) return
+    const req = requestGuardRef.current!.begin()
     setLoading(true)
     setErrorMsg(null)
     try {
@@ -60,6 +64,7 @@ export default function CentreAdminTeachers() {
         supabase.from('batches').select('*').eq('centre_id', activeCentre.id),
         supabase.from('subjects').select('*').eq('centre_id', activeCentre.id).order('display_order'),
       ])
+      if (!req.isCurrent()) return
       const err = [tpRes, memRes, taRes, clsRes, batRes, subRes].find((r) => r.error)?.error
       if (err) throw err
 
@@ -70,14 +75,21 @@ export default function CentreAdminTeachers() {
       setBatches((batRes.data as Batch[]) || [])
       setSubjects((subRes.data as Subject[]) || [])
     } catch (err) {
+      if (!req.isCurrent()) return
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load teachers')
     } finally {
-      setLoading(false)
+      if (req.isCurrent()) {
+        setLoading(false)
+      }
     }
   }, [activeCentre])
 
   useEffect(() => {
+    const guard = requestGuardRef.current!
     fetchAll()
+    return () => {
+      guard.invalidate()
+    }
   }, [fetchAll])
 
   const handleInviteTeacher = async (e: React.FormEvent) => {

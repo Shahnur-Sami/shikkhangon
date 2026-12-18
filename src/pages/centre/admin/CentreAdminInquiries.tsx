@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertTriangle, ClipboardList, Phone } from 'lucide-react'
 import toast from 'react-hot-toast'
 import PortalShell from '../../../components/portal/PortalShell'
 import { useAuth } from '../../../contexts/AuthContext'
 import { supabase } from '../../../lib/supabase'
+import { StaleRequestGuard } from '../../../lib/requestGuard'
 import type { TenantAdmissionInquiry } from '../../../types/database'
 
 export default function CentreAdminInquiries() {
@@ -11,9 +12,12 @@ export default function CentreAdminInquiries() {
   const [inquiries, setInquiries] = useState<TenantAdmissionInquiry[]>([])
   const [loading, setLoading] = useState(true)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
+  const requestGuardRef = useRef<StaleRequestGuard | null>(null)
+  if (!requestGuardRef.current) requestGuardRef.current = new StaleRequestGuard()
 
   const fetchInquiries = useCallback(async () => {
     if (!activeCentre) return
+    const req = requestGuardRef.current!.begin()
     setLoading(true)
     setErrorMsg(null)
     try {
@@ -22,17 +26,25 @@ export default function CentreAdminInquiries() {
         .select('*')
         .eq('centre_id', activeCentre.id)
         .order('created_at', { ascending: false })
+      if (!req.isCurrent()) return
       if (error) throw error
       setInquiries((data as TenantAdmissionInquiry[]) || [])
     } catch (err) {
+      if (!req.isCurrent()) return
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load admission inquiries')
     } finally {
-      setLoading(false)
+      if (req.isCurrent()) {
+        setLoading(false)
+      }
     }
   }, [activeCentre])
 
   useEffect(() => {
+    const guard = requestGuardRef.current!
     fetchInquiries()
+    return () => {
+      guard.invalidate()
+    }
   }, [fetchInquiries])
 
   const updateStatus = async (id: string, status: TenantAdmissionInquiry['status']) => {

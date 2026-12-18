@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertTriangle, Trash2, UserCheck } from 'lucide-react'
 import toast from 'react-hot-toast'
 import PortalShell from '../../../components/portal/PortalShell'
 import { useAuth } from '../../../contexts/AuthContext'
 import { supabase } from '../../../lib/supabase'
+import { StaleRequestGuard } from '../../../lib/requestGuard'
 import type { Batch, CentreClass, CentreMembership, Profile, StudentEnrollment, StudentProfile } from '../../../types/database'
 
 interface StudentOption extends Omit<StudentProfile, 'profile'> {
@@ -20,9 +21,12 @@ export default function CentreAdminEnrollments() {
   const [loading, setLoading] = useState(true)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [form, setForm] = useState({ student_membership_id: '', class_id: '', batch_id: '' })
+  const requestGuardRef = useRef<StaleRequestGuard | null>(null)
+  if (!requestGuardRef.current) requestGuardRef.current = new StaleRequestGuard()
 
   const fetchAll = useCallback(async () => {
     if (!activeCentre) return
+    const req = requestGuardRef.current!.begin()
     setLoading(true)
     setErrorMsg(null)
     try {
@@ -32,6 +36,7 @@ export default function CentreAdminEnrollments() {
         supabase.from('classes').select('*').eq('centre_id', activeCentre.id).order('display_order'),
         supabase.from('batches').select('*').eq('centre_id', activeCentre.id),
       ])
+      if (!req.isCurrent()) return
       const err = [eRes, sRes, cRes, bRes].find((r) => r.error)?.error
       if (err) throw err
       setEnrollments((eRes.data as StudentEnrollment[]) || [])
@@ -39,14 +44,21 @@ export default function CentreAdminEnrollments() {
       setClasses((cRes.data as CentreClass[]) || [])
       setBatches((bRes.data as Batch[]) || [])
     } catch (err) {
+      if (!req.isCurrent()) return
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load enrollments')
     } finally {
-      setLoading(false)
+      if (req.isCurrent()) {
+        setLoading(false)
+      }
     }
   }, [activeCentre])
 
   useEffect(() => {
+    const guard = requestGuardRef.current!
     fetchAll()
+    return () => {
+      guard.invalidate()
+    }
   }, [fetchAll])
 
   const handleEnroll = async (e: React.FormEvent) => {

@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { AlertTriangle, BookOpen, Layers } from 'lucide-react'
 import PortalShell from '../../../components/portal/PortalShell'
 import { useAuth } from '../../../contexts/AuthContext'
 import { useLanguage } from '../../../contexts/LanguageContext'
 import { supabase } from '../../../lib/supabase'
+import { StaleRequestGuard } from '../../../lib/requestGuard'
 import type { Batch, CentreClass, StudentEnrollment, Subject } from '../../../types/database'
 
 export default function StudentClassesAndSubjects() {
@@ -15,10 +16,14 @@ export default function StudentClassesAndSubjects() {
   const [subjects, setSubjects] = useState<Subject[]>([])
   const [loading, setLoading] = useState(true)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
+  const requestGuardRef = useRef<StaleRequestGuard | null>(null)
+  if (!requestGuardRef.current) requestGuardRef.current = new StaleRequestGuard()
 
   useEffect(() => {
     if (!activeCentre || !activeMembership) return
+    const guard = requestGuardRef.current!
     const load = async () => {
+      const req = guard.begin()
       setLoading(true)
       setErrorMsg(null)
       try {
@@ -33,6 +38,7 @@ export default function StudentClassesAndSubjects() {
           supabase.from('batches').select('*').eq('centre_id', activeCentre.id),
           supabase.from('subjects').select('*').eq('centre_id', activeCentre.id).eq('is_active', true).order('display_order'),
         ])
+        if (!req.isCurrent()) return
         const err = [eRes, cRes, bRes, sRes].find((r) => r.error)?.error
         if (err) throw err
         setEnrollments((eRes.data as StudentEnrollment[]) || [])
@@ -40,12 +46,18 @@ export default function StudentClassesAndSubjects() {
         setBatches((bRes.data as Batch[]) || [])
         setSubjects((sRes.data as Subject[]) || [])
       } catch (err) {
+        if (!req.isCurrent()) return
         setErrorMsg(err instanceof Error ? err.message : 'Unable to load classes & subjects')
       } finally {
-        setLoading(false)
+        if (req.isCurrent()) {
+          setLoading(false)
+        }
       }
     }
     load()
+    return () => {
+      guard.invalidate()
+    }
   }, [activeCentre, activeMembership])
 
   return (
