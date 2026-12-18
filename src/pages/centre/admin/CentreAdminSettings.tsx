@@ -6,7 +6,7 @@ import { useAuth } from '../../../contexts/AuthContext'
 import { supabase } from '../../../lib/supabase'
 import { BANGLADESH_DISTRICTS } from '../../../lib/centreValidation'
 import { buildTenantStoragePath, STORAGE_BUCKETS } from '../../../lib/storage'
-import { CENTRE_ASSET_ACCEPT, validateUploadFile } from '../../../lib/fileSecurity'
+import { CENTRE_ASSET_ACCEPT, validateUploadFile, validateUploadFileContent } from '../../../lib/fileSecurity'
 
 export default function CentreAdminSettings() {
   const { activeCentre, refreshProfile } = useAuth()
@@ -54,12 +54,21 @@ export default function CentreAdminSettings() {
     e.preventDefault()
     if (!activeCentre) return
     const logoFile = logoRef.current?.files?.[0]
+    let canonicalLogoMime: string | undefined
     if (logoFile) {
-      const logoCheck = validateUploadFile(logoFile, 'centreAssets')
+      const logoCheck = validateUploadFile(logoFile, 'centreAssets', {
+        allowEmptyMimeForContentCheck: true,
+      })
       if (!logoCheck.valid) {
         toast.error(logoCheck.reason)
         return
       }
+      const contentCheck = await validateUploadFileContent(logoFile, 'centreAssets')
+      if (!contentCheck.valid) {
+        toast.error(contentCheck.reason)
+        return
+      }
+      canonicalLogoMime = contentCheck.canonicalMime
     }
     setSaving(true)
     try {
@@ -72,7 +81,7 @@ export default function CentreAdminSettings() {
         })
         const { error: upErr } = await supabase.storage
           .from(STORAGE_BUCKETS.centreAssets)
-          .upload(path, logoFile)
+          .upload(path, logoFile, { contentType: canonicalLogoMime })
         if (upErr) throw upErr
         logoPathPatch = { logo_path: path }
       }

@@ -21,7 +21,7 @@ import {
   formatBytes,
   STORAGE_BUCKETS,
 } from '../../lib/storage'
-import { ASSIGNMENT_ACCEPT, validateUploadFile } from '../../lib/fileSecurity'
+import { ASSIGNMENT_ACCEPT, validateUploadFile, validateUploadFileContent } from '../../lib/fileSecurity'
 import ConfirmModal from '../ConfirmModal'
 import { StaleRequestGuard } from '../../lib/requestGuard'
 import SubmissionReviewModal from '../SubmissionReviewModal'
@@ -173,12 +173,21 @@ export default function AssignmentsWorkspace({ mode }: AssignmentsWorkspaceProps
     }
 
     const file = asgFileRef.current?.files?.[0]
+    let canonicalContentType: string | undefined
     if (file) {
-      const fileCheck = validateUploadFile(file, 'assignments')
+      const fileCheck = validateUploadFile(file, 'assignments', {
+        allowEmptyMimeForContentCheck: true,
+      })
       if (!fileCheck.valid) {
         toast.error(fileCheck.reason)
         return
       }
+      const contentCheck = await validateUploadFileContent(file, 'assignments')
+      if (!contentCheck.valid) {
+        toast.error(contentCheck.reason)
+        return
+      }
+      canonicalContentType = contentCheck.canonicalMime
     }
 
     setSaving(true)
@@ -192,7 +201,7 @@ export default function AssignmentsWorkspace({ mode }: AssignmentsWorkspaceProps
         })
         const { error: upErr } = await supabase.storage
           .from(STORAGE_BUCKETS.assignments)
-          .upload(path, file)
+          .upload(path, file, { contentType: canonicalContentType })
         if (upErr) throw upErr
         filePatch = { file_path: path, file_name: file.name }
       }
@@ -256,9 +265,19 @@ export default function AssignmentsWorkspace({ mode }: AssignmentsWorkspaceProps
 
   const handleStudentSubmit = async (assignment: Assignment, file: File) => {
     if (!activeCentre || !activeMembership || !user) return
-    const fileCheck = validateUploadFile(file, 'assignmentSubmissions')
+    const fileCheck = validateUploadFile(file, 'assignmentSubmissions', {
+      allowEmptyMimeForContentCheck: true,
+    })
     if (!fileCheck.valid) {
       toast.error(fileCheck.reason)
+      if (studentFileRefs.current[assignment.id]) {
+        studentFileRefs.current[assignment.id]!.value = ''
+      }
+      return
+    }
+    const contentCheck = await validateUploadFileContent(file, 'assignmentSubmissions')
+    if (!contentCheck.valid) {
+      toast.error(contentCheck.reason)
       if (studentFileRefs.current[assignment.id]) {
         studentFileRefs.current[assignment.id]!.value = ''
       }
@@ -275,7 +294,7 @@ export default function AssignmentsWorkspace({ mode }: AssignmentsWorkspaceProps
       })
       const { error: upErr } = await supabase.storage
         .from(STORAGE_BUCKETS.assignmentSubmissions)
-        .upload(path, file)
+        .upload(path, file, { contentType: contentCheck.canonicalMime })
       if (upErr) throw upErr
 
       const isLate = assignment.deadline ? new Date(assignment.deadline) < new Date() : false

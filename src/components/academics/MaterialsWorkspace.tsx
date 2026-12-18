@@ -24,7 +24,7 @@ import {
   STORAGE_BUCKETS,
 } from '../../lib/storage'
 import { StaleRequestGuard } from '../../lib/requestGuard'
-import { STUDY_MATERIAL_ACCEPT, validateUploadFile } from '../../lib/fileSecurity'
+import { STUDY_MATERIAL_ACCEPT, validateUploadFile, validateUploadFileContent } from '../../lib/fileSecurity'
 import { canTeacherEditOrDeleteMaterial } from '../../lib/permissions'
 import ConfirmModal from '../ConfirmModal'
 import type {
@@ -193,12 +193,21 @@ export default function MaterialsWorkspace({ mode }: MaterialsWorkspaceProps) {
       toast.error(t('Please select a file to upload', 'অনুগ্রহ করে ফাইল নির্বাচন করুন'))
       return
     }
+    let canonicalContentType: string | undefined
     if (file) {
-      const fileCheck = validateUploadFile(file, 'studyMaterials')
+      const fileCheck = validateUploadFile(file, 'studyMaterials', {
+        allowEmptyMimeForContentCheck: true,
+      })
       if (!fileCheck.valid) {
         toast.error(fileCheck.reason)
         return
       }
+      const contentCheck = await validateUploadFileContent(file, 'studyMaterials')
+      if (!contentCheck.valid) {
+        toast.error(contentCheck.reason)
+        return
+      }
+      canonicalContentType = contentCheck.canonicalMime
     }
 
     setSaving(true)
@@ -213,7 +222,7 @@ export default function MaterialsWorkspace({ mode }: MaterialsWorkspaceProps) {
         })
         const { error: upErr } = await supabase.storage
           .from(STORAGE_BUCKETS.studyMaterials)
-          .upload(path, file)
+          .upload(path, file, { contentType: canonicalContentType })
         if (upErr) throw upErr
         filePatch = { file_path: path, file_name: file.name, file_size: file.size }
       }
