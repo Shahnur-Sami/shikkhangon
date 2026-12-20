@@ -21,9 +21,10 @@ import {
   formatBytes,
   STORAGE_BUCKETS,
 } from '../../lib/storage'
-import { ASSIGNMENT_ACCEPT, validateUploadFile, validateUploadFileContent } from '../../lib/fileSecurity'
+import { ASSIGNMENT_ACCEPT, sanitizeDownloadFileName, validateUploadFile, validateUploadFileContent } from '../../lib/fileSecurity'
 import ConfirmModal from '../ConfirmModal'
 import { StaleRequestGuard } from '../../lib/requestGuard'
+import { addBusyKey, createCentreOperationTracker, removeBusyKey } from '../../lib/downloadState'
 import SubmissionReviewModal from '../SubmissionReviewModal'
 import type {
   Assignment,
@@ -60,6 +61,40 @@ export default function AssignmentsWorkspace({ mode }: AssignmentsWorkspaceProps
   const [reviewTarget, setReviewTarget] = useState<AssignmentSubmission | null>(null)
   const [savingReview, setSavingReview] = useState(false)
   const [uploadingAsgId, setUploadingAsgId] = useState<string | null>(null)
+  const [downloadBusyKeys, setDownloadBusyKeys] = useState<Set<string>>(() => new Set())
+  const downloadCentreTrackerRef = useRef<ReturnType<typeof createCentreOperationTracker> | null>(null)
+  if (!downloadCentreTrackerRef.current) downloadCentreTrackerRef.current = createCentreOperationTracker()
+
+  useEffect(() => {
+    const tracker = downloadCentreTrackerRef.current!
+    setDownloadBusyKeys(new Set())
+    return () => {
+      tracker.invalidateAll()
+    }
+  }, [activeCentre?.id])
+
+  const handleDownloadFile = async (
+    key: string,
+    bucket: string,
+    filePath: string,
+    fileName: string
+  ) => {
+    const req = downloadCentreTrackerRef.current!.begin()
+    setDownloadBusyKeys((prev) => addBusyKey(prev, key))
+    try {
+      await downloadPrivateFile(bucket, filePath, fileName, {
+        shouldProceed: req.isCurrentCentre,
+      })
+    } catch (err) {
+      if (req.isCurrentCentre()) {
+        toast.error(err instanceof Error ? err.message : t('Download failed', 'ডাউনলোড ব্যর্থ হয়েছে'))
+      }
+    } finally {
+      if (req.isCurrentCentre()) {
+        setDownloadBusyKeys((prev) => removeBusyKey(prev, key))
+      }
+    }
+  }
 
   const asgFileRef = useRef<HTMLInputElement>(null)
   const studentFileRefs = useRef<Record<string, HTMLInputElement | null>>({})
@@ -561,7 +596,7 @@ export default function AssignmentsWorkspace({ mode }: AssignmentsWorkspaceProps
                       {sub.student?.full_name || sub.student?.email || 'Student'}
                     </p>
                     <p className="text-xs text-brand-dark/55 dark:text-zinc-400">
-                      {sub.file_name} {sub.file_size ? `· ${formatBytes(sub.file_size)}` : ''}
+                      {sanitizeDownloadFileName(sub.file_name, 'submission')} {sub.file_size ? `· ${formatBytes(sub.file_size)}` : ''}
                       {sub.is_reviewed && sub.marks !== null && sub.marks !== undefined
                         ? ` · Score: ${sub.marks}/${sub.max_marks ?? selectedAssignment.max_marks ?? 100}`
                         : ''}
@@ -570,12 +605,19 @@ export default function AssignmentsWorkspace({ mode }: AssignmentsWorkspaceProps
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
+                      disabled={downloadBusyKeys.has(`sub:${sub.id}`)}
                       onClick={() =>
-                        downloadPrivateFile(STORAGE_BUCKETS.assignmentSubmissions, sub.file_path, sub.file_name)
+                        handleDownloadFile(
+                          `sub:${sub.id}`,
+                          STORAGE_BUCKETS.assignmentSubmissions,
+                          sub.file_path,
+                          sub.file_name
+                        )
                       }
-                      className="btn-outline py-1.5 px-3 text-xs"
+                      className="btn-outline py-1.5 px-3 text-xs disabled:opacity-50"
                     >
-                      <Download size={13} /> Download
+                      <Download size={13} />{' '}
+                      {downloadBusyKeys.has(`sub:${sub.id}`) ? t('Downloading...', 'ডাউনলোড হচ্ছে...') : t('Download', 'ডাউনলোড')}
                     </button>
                     <button
                       type="button"
@@ -635,12 +677,21 @@ export default function AssignmentsWorkspace({ mode }: AssignmentsWorkspaceProps
                   {a.file_path && a.file_name && (
                     <button
                       type="button"
+                      disabled={downloadBusyKeys.has(`asg:${a.id}`)}
                       onClick={() =>
-                        downloadPrivateFile(STORAGE_BUCKETS.assignments, a.file_path!, a.file_name!)
+                        handleDownloadFile(
+                          `asg:${a.id}`,
+                          STORAGE_BUCKETS.assignments,
+                          a.file_path!,
+                          a.file_name!
+                        )
                       }
-                      className="btn-outline py-1.5 px-3 text-xs"
+                      className="btn-outline py-1.5 px-3 text-xs disabled:opacity-50"
                     >
-                      <Download size={13} /> {a.file_name}
+                      <Download size={13} />{' '}
+                      {downloadBusyKeys.has(`asg:${a.id}`)
+                        ? t('Downloading...', 'ডাউনলোড হচ্ছে...')
+                        : sanitizeDownloadFileName(a.file_name, 'attachment')}
                     </button>
                   )}
                 </div>
@@ -688,7 +739,7 @@ export default function AssignmentsWorkspace({ mode }: AssignmentsWorkspaceProps
                     {sub ? (
                       <div className="space-y-1">
                         <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-green-700 dark:text-green-400">
-                          <CheckCircle2 size={14} /> Submitted: {sub.file_name}
+                          <CheckCircle2 size={14} /> Submitted: {sanitizeDownloadFileName(sub.file_name, 'submission')}
                         </div>
                         {sub.is_reviewed && sub.feedback_released !== false && (
                           <div className="text-xs text-blue-700 dark:text-blue-400 flex items-center gap-1.5">

@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   BookOpen,
   Download,
   Edit3,
   Eye,
+  Loader2,
   Lock,
   Plus,
   Search,
@@ -24,7 +25,13 @@ import {
   STORAGE_BUCKETS,
 } from '../../lib/storage'
 import { StaleRequestGuard } from '../../lib/requestGuard'
-import { STUDY_MATERIAL_ACCEPT, validateUploadFile, validateUploadFileContent } from '../../lib/fileSecurity'
+import { addBusyKey, createCentreOperationTracker, removeBusyKey } from '../../lib/downloadState'
+import {
+  sanitizeDownloadFileName,
+  STUDY_MATERIAL_ACCEPT,
+  validateUploadFile,
+  validateUploadFileContent,
+} from '../../lib/fileSecurity'
 import { canTeacherEditOrDeleteMaterial } from '../../lib/permissions'
 import ConfirmModal from '../ConfirmModal'
 import type {
@@ -33,6 +40,12 @@ import type {
   Subject,
   TeacherAssignment,
 } from '../../types/database'
+
+const PdfCanvasPreview = lazy(() => import('./PdfCanvasPreview'))
+
+type PreviewItem =
+  | { material: StudyMaterial; kind: 'pdf'; bytes: Uint8Array }
+  | { material: StudyMaterial; kind: 'image'; url: string; revoke: () => void }
 
 const materialTypes = [
   { value: 'class_notes', en: 'Class Notes', bn: 'ক্লাস নোট' },
@@ -67,13 +80,11 @@ export default function MaterialsWorkspace({ mode }: MaterialsWorkspaceProps) {
   const [editing, setEditing] = useState<StudyMaterial | null>(null)
   const [saving, setSaving] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<StudyMaterial | null>(null)
-  const [previewItem, setPreviewItem] = useState<{
-    material: StudyMaterial
-    url: string
-    kind: 'pdf' | 'image'
-  } | null>(null)
-  const [busyId, setBusyId] = useState<string | null>(null)
+  const [previewItem, setPreviewItem] = useState<PreviewItem | null>(null)
+  const [previewBusyId, setPreviewBusyId] = useState<string | null>(null)
+  const [downloadBusyIds, setDownloadBusyIds] = useState<Set<string>>(() => new Set())
   const fileRef = useRef<HTMLInputElement>(null)
+  const previewAbortRef = useRef<AbortController | null>(null)
   const requestGuardRef = useRef<StaleRequestGuard | null>(null)
   if (!requestGuardRef.current) requestGuardRef.current = new StaleRequestGuard()
 
@@ -287,71 +298,159 @@ export default function MaterialsWorkspace({ mode }: MaterialsWorkspaceProps) {
     }
   }
 
-  const handleDownload = async (m: StudyMaterial) => {
-    setBusyId(m.id)
-    try {
-      await downloadPrivateFile(STORAGE_BUCKETS.studyMaterials, m.file_path, m.file_name)
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Download failed')
-    } finally {
-      setBusyId(null)
-    }
-  }
-
   const previewGuardRef = useRef<StaleRequestGuard | null>(null)
   if (!previewGuardRef.current) previewGuardRef.current = new StaleRequestGuard()
+  const downloadCentreTrackerRef = useRef<ReturnType<typeof createCentreOperationTracker> | null>(null)
+  if (!downloadCentreTrackerRef.current) downloadCentreTrackerRef.current = createCentreOperationTracker()
 
+  const closePreview = useCallback(() => {
+    previewGuardRef.current!.invalidate()
+    if (previewAbortRef.current) {
+      previewAbortRef.current.abort()
+      previewAbortRef.current = null
+    }
+    setPreviewBusyId(null)
+    setPreviewItem(null)
+  }, [])
+
+  // Cancel in-flight previews/downloads and clear open preview when the active centre changes or on unmount.
   useEffect(() => {
-    const guard = previewGuardRef.current!
+    const previewGuard = previewGuardRef.current!
+    const downloadTracker = downloadCentreTrackerRef.current!
+    setPreviewItem(null)
+    setPreviewBusyId(null)
+    setDownloadBusyIds(new Set())
     return () => {
-      guard.invalidate()
+      previewGuard.invalidate()
+      downloadTracker.invalidateAll()
+      if (previewAbortRef.current) {
+        previewAbortRef.current.abort()
+        previewAbortRef.current = null
+      }
     }
   }, [activeCentre?.id])
 
+  // Revoke image Blob URLs whenever a preview is replaced, closed, or unmounted.
+  // PDFs stay in Uint8Array memory for canvas rendering and never create Blob URLs.
   useEffect(() => {
-    const currentUrl = previewItem?.url
+    const current = previewItem
     return () => {
-      if (currentUrl?.startsWith('blob:')) {
-        URL.revokeObjectURL(currentUrl)
+      if (current?.kind === 'image') {
+        current.revoke()
       }
     }
-  }, [previewItem?.url])
+  }, [previewItem])
+
+  const handleDownload = async (m: StudyMaterial) => {
+    const req = downloadCentreTrackerRef.current!.begin()
+    setDownloadBusyIds((prev) => addBusyKey(prev, m.id))
+    try {
+      await downloadPrivateFile(STORAGE_BUCKETS.studyMaterials, m.file_path, m.file_name, {
+        shouldProceed: req.isCurrentCentre,
+      })
+    } catch (err) {
+      if (req.isCurrentCentre()) {
+        toast.error(err instanceof Error ? err.message : t('Download failed', 'ডাউনলোড ব্যর্থ হয়েছে'))
+      }
+    } finally {
+      if (req.isCurrentCentre()) {
+        setDownloadBusyIds((prev) => removeBusyKey(prev, m.id))
+      }
+    }
+  }
 
   const handlePreview = async (m: StudyMaterial) => {
     const kind = getPreviewKind(m.file_name)
     if (!kind) {
-      await handleDownload(m)
+      toast.error(
+        t(
+          'Inline preview is not supported for this file type. Use Download instead.',
+          'এই ফাইলটি ইনলাইন প্রিভিউ করা যায় না। ডাউনলোড বাটন ব্যবহার করুন।'
+        )
+      )
       return
     }
+
+    if (previewAbortRef.current) {
+      previewAbortRef.current.abort()
+    }
+    const controller = new AbortController()
+    previewAbortRef.current = controller
+
     const req = previewGuardRef.current!.begin()
-    setBusyId(m.id)
+    setPreviewBusyId(m.id)
     try {
       const result = await fetchValidatedPreview(
         STORAGE_BUCKETS.studyMaterials,
         m.file_path,
-        m.file_name
+        { signal: controller.signal }
       )
       if (!req.isCurrent()) {
-        if (result.status === 'preview') result.revoke()
+        if (result.status === 'preview' && result.kind === 'image') {
+          result.revoke()
+        }
         return
       }
-      if (result.status === 'downloaded') {
-        toast(
+
+      if (result.status === 'aborted') {
+        return
+      }
+
+      if (result.status === 'too_large') {
+        toast.error(
           t(
-            'Inline preview unavailable for this file. Downloading instead.',
-            'এই ফাইলটি ইনলাইন প্রিভিউ করা যায় না, ডাউনলোড হচ্ছে।'
+            `${result.reason} Please use Download instead.`,
+            'ফাইলটি ২০ MB প্রিভিউ সীমার বেশি। অনুগ্রহ করে ডাউনলোড করুন।'
           )
         )
         return
       }
-      setPreviewItem({ material: m, url: result.objectUrl, kind: result.kind })
+
+      if (result.status === 'invalid') {
+        toast.error(
+          t(
+            `Inline preview unavailable: ${result.reason}. Use Download instead.`,
+            'এই ফাইলটির ইনলাইন প্রিভিউ নিরাপদ নয় বা সমর্থিত নয়। ডাউনলোড ব্যবহার করুন।'
+          )
+        )
+        return
+      }
+
+      if (result.status === 'timeout') {
+        toast.error(
+          t(
+            'Preview request timed out. Please try again or download the file.',
+            'প্রিভিউ লোড হতে বেশি সময় লেগেছে। আবার চেষ্টা করুন অথবা ডাউনলোড করুন।'
+          )
+        )
+        return
+      }
+
+      if (result.status === 'error') {
+        toast.error(result.reason)
+        return
+      }
+
+      if (result.kind === 'pdf') {
+        setPreviewItem({ material: m, kind: 'pdf', bytes: result.bytes })
+      } else {
+        setPreviewItem({
+          material: m,
+          kind: 'image',
+          url: result.objectUrl,
+          revoke: result.revoke,
+        })
+      }
     } catch (err) {
-      if (req.isCurrent()) {
-        toast.error(err instanceof Error ? err.message : 'Preview unavailable')
+      if (req.isCurrent() && !controller.signal.aborted) {
+        toast.error(err instanceof Error ? err.message : t('Preview unavailable', 'প্রিভিউ উপলব্ধ নয়'))
       }
     } finally {
+      if (previewAbortRef.current === controller) {
+        previewAbortRef.current = null
+      }
       if (req.isCurrent()) {
-        setBusyId(null)
+        setPreviewBusyId((current) => (current === m.id ? null : current))
       }
     }
   }
@@ -380,33 +479,50 @@ export default function MaterialsWorkspace({ mode }: MaterialsWorkspaceProps) {
               <div className="min-w-0">
                 <h3 className="font-bold truncate">{previewItem.material.title}</h3>
                 <p className="text-xs text-brand-dark/55 dark:text-zinc-400 truncate">
-                  {previewItem.material.file_name}
+                  {sanitizeDownloadFileName(previewItem.material.file_name, 'file')}
                 </p>
               </div>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
+                  disabled={downloadBusyIds.has(previewItem.material.id)}
                   onClick={() => handleDownload(previewItem.material)}
-                  className="btn-primary py-1.5 px-3 text-xs"
+                  className="btn-primary py-1.5 px-3 text-xs disabled:opacity-50"
                 >
-                  <Download size={14} /> {t('Download', 'ডাউনলোড')}
+                  {downloadBusyIds.has(previewItem.material.id) ? (
+                    <Loader2 size={14} className="animate-spin" />
+                  ) : (
+                    <Download size={14} />
+                  )}{' '}
+                  {t('Download', 'ডাউনলোড')}
                 </button>
                 <button
                   type="button"
-                  onClick={() => setPreviewItem(null)}
+                  onClick={closePreview}
                   className="p-1.5 rounded-lg hover:bg-cream-100 dark:hover:bg-zinc-800"
+                  aria-label={t('Close preview', 'প্রিভিউ বন্ধ করুন')}
                 >
                   <X size={20} />
                 </button>
               </div>
             </div>
-            <div className="flex-1 bg-cream-50 dark:bg-zinc-950 p-2 flex items-center justify-center overflow-auto">
+            <div className="flex-1 min-h-0 bg-cream-50 dark:bg-zinc-950 p-2 flex items-center justify-center overflow-auto">
               {previewItem.kind === 'pdf' ? (
-                <iframe
-                  src={previewItem.url}
-                  title={previewItem.material.title}
-                  className="w-full h-full rounded-lg bg-white"
-                />
+                <Suspense
+                  fallback={
+                    <div className="flex items-center gap-2 text-sm text-brand-dark/60 dark:text-zinc-400">
+                      <Loader2 size={16} className="animate-spin" />
+                      <span>{t('Loading PDF viewer...', 'পিডিএফ ভিউয়ার লোড হচ্ছে...')}</span>
+                    </div>
+                  }
+                >
+                  <PdfCanvasPreview
+                    bytes={previewItem.bytes}
+                    title={previewItem.material.title}
+                    downloadBusy={downloadBusyIds.has(previewItem.material.id)}
+                    onFallbackDownload={() => handleDownload(previewItem.material)}
+                  />
+                </Suspense>
               ) : (
                 <img
                   src={previewItem.url}
@@ -647,7 +763,7 @@ export default function MaterialsWorkspace({ mode }: MaterialsWorkspaceProps) {
                     </p>
                   )}
                   <p className="text-xs text-brand-dark/50 dark:text-zinc-500 mt-2">
-                    {m.file_name} {m.file_size ? `· ${formatBytes(m.file_size)}` : ''}
+                    {sanitizeDownloadFileName(m.file_name, 'file')} {m.file_size ? `· ${formatBytes(m.file_size)}` : ''}
                     {m.uploader_name ? ` · By ${m.uploader_name}` : ''}
                   </p>
                 </div>
@@ -657,20 +773,22 @@ export default function MaterialsWorkspace({ mode }: MaterialsWorkspaceProps) {
                     {getPreviewKind(m.file_name) && (
                       <button
                         type="button"
-                        disabled={busyId === m.id}
+                        disabled={previewBusyId === m.id}
                         onClick={() => handlePreview(m)}
-                        className="btn-outline py-1.5 px-3 text-xs"
+                        className="btn-outline py-1.5 px-3 text-xs disabled:opacity-50"
                       >
-                        <Eye size={13} /> {t('Preview', 'দেখুন')}
+                        {previewBusyId === m.id ? <Loader2 size={13} className="animate-spin" /> : <Eye size={13} />}{' '}
+                        {t('Preview', 'দেখুন')}
                       </button>
                     )}
                     <button
                       type="button"
-                      disabled={busyId === m.id}
+                      disabled={downloadBusyIds.has(m.id)}
                       onClick={() => handleDownload(m)}
-                      className="btn-primary py-1.5 px-3 text-xs"
+                      className="btn-primary py-1.5 px-3 text-xs disabled:opacity-50"
                     >
-                      <Download size={13} /> {t('Download', 'ডাউনলোড')}
+                      {downloadBusyIds.has(m.id) ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}{' '}
+                      {t('Download', 'ডাউনলোড')}
                     </button>
                   </div>
 

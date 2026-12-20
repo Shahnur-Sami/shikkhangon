@@ -1,5 +1,14 @@
 import { supabase } from './supabase'
-import { validatePreviewPayload } from './fileSecurity'
+import { getPreviewKind, sanitizeDownloadFileName } from './fileSecurity'
+import {
+  DEFAULT_PREVIEW_MAX_BYTES,
+  DEFAULT_PREVIEW_TIMEOUT_MS,
+  fetchAndValidatePreviewResponse,
+  raceWithTimeoutAndAbort,
+  type FetchPreviewResult,
+} from './previewFetch'
+
+export { getPreviewKind }
 
 export const STORAGE_BUCKETS = {
   studyMaterials: 'study-materials',
@@ -22,15 +31,6 @@ export function formatBytes(bytes: number | null | undefined): string {
   if (bytes < 1024) return `${bytes} B`
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-}
-
-/** Check whether a filename can be previewed inline (PDF or image). */
-export function getPreviewKind(fileName: string | null | undefined): 'pdf' | 'image' | null {
-  if (!fileName) return null
-  const ext = fileName.split('.').pop()?.toLowerCase()
-  if (ext === 'pdf') return 'pdf'
-  if (ext && ['jpg', 'jpeg', 'png', 'webp', 'gif'].includes(ext)) return 'image'
-  return null
 }
 
 /** Sanitize a filename segment before uploading to Supabase Storage. */
@@ -83,63 +83,110 @@ export async function getSignedViewUrl(bucket: string, filePath: string, expires
   return data.signedUrl
 }
 
-/** Trigger browser download using a private Supabase signed URL. */
-export async function downloadPrivateFile(bucket: string, filePath: string, fileName: string): Promise<void> {
-  const { data, error } = await supabase.storage
-    .from(bucket)
-    .createSignedUrl(filePath, 120, { download: fileName })
+export interface DownloadPrivateFileOptions {
+  /** Checked before requesting a signed URL and immediately before triggering link.click(). */
+  shouldProceed?: () => boolean
+  /** Stops waiting for signed-URL creation if aborted. Note: Supabase SDK request itself is not abortable. */
+  signal?: AbortSignal
+  /** Timeout applied while waiting for signed-URL creation (default 20s). */
+  timeoutMs?: number
+}
 
+/**
+ * Trigger browser download using a private Supabase signed URL with sanitized filename.
+ * Returns 'cancelled' (without clicking the anchor) if shouldProceed() returns false or signal aborts.
+ */
+export async function downloadPrivateFile(
+  bucket: string,
+  filePath: string,
+  fileName: string,
+  options: DownloadPrivateFileOptions = {}
+): Promise<'started' | 'cancelled'> {
+  const canProceed = () => !options.signal?.aborted && (options.shouldProceed ? options.shouldProceed() : true)
+  if (!canProceed()) {
+    return 'cancelled'
+  }
+
+  const safeFileName = sanitizeDownloadFileName(fileName, 'download')
+  const signedResult = await raceWithTimeoutAndAbort(
+    supabase.storage.from(bucket).createSignedUrl(filePath, 120, { download: safeFileName }),
+    { signal: options.signal, timeoutMs: options.timeoutMs ?? DEFAULT_PREVIEW_TIMEOUT_MS }
+  )
+
+  if (signedResult.status === 'aborted') {
+    return 'cancelled'
+  }
+  if (signedResult.status === 'timeout') {
+    throw new Error('Download link request timed out')
+  }
+
+  const { data, error } = signedResult.value
   if (error || !data?.signedUrl) {
     throw error || new Error('Unable to generate download link')
   }
 
+  // Re-check right before triggering the browser download (e.g. centre switch or unmount).
+  if (!canProceed()) {
+    return 'cancelled'
+  }
+
   const link = document.createElement('a')
   link.href = data.signedUrl
-  link.download = fileName
+  link.download = safeFileName
   link.rel = 'noopener noreferrer'
   document.body.appendChild(link)
   link.click()
   document.body.removeChild(link)
+  return 'started'
 }
 
-export type ValidatedPreviewResult =
-  | { status: 'preview'; kind: 'pdf' | 'image'; objectUrl: string; revoke: () => void }
-  | { status: 'downloaded'; reason: string }
+export type ValidatedPreviewResult = FetchPreviewResult
+
+export interface FetchValidatedPreviewOptions {
+  signal?: AbortSignal
+  maxBytes?: number
+  timeoutMs?: number
+}
 
 /**
- * Fetch a private file via signed URL, verify its actual Content-Type and PDF
- * signature (%PDF-), and return a safe Blob URL for inline preview — or fall
- * back to forced download if unsafe/unsupported.
+ * Fetch a private file via signed URL, enforce streaming size limit (20 MiB) and
+ * timeout (20s), verify Content-Type + binary magic bytes, and return raw PDF bytes
+ * (for canvas PDF.js rendering) or a validated image Blob URL.
+ * Signed-URL generation is raced against the same signal/timeout budget; note that
+ * Supabase Storage's createSignedUrl SDK call itself does not accept an AbortSignal.
+ * Never triggers an automatic fallback download.
  */
 export async function fetchValidatedPreview(
   bucket: string,
   filePath: string,
-  fileName: string
+  options: FetchValidatedPreviewOptions = {}
 ): Promise<ValidatedPreviewResult> {
-  const signedUrl = await getSignedViewUrl(bucket, filePath, 300)
-  const response = await fetch(signedUrl)
-  if (!response.ok) {
-    throw new Error(`Preview fetch failed (${response.status})`)
+  if (options.signal?.aborted) {
+    return { status: 'aborted' }
   }
 
-  const buffer = await response.arrayBuffer()
-  const bytes = new Uint8Array(buffer)
-  const validation = validatePreviewPayload({
-    contentType: response.headers.get('content-type'),
-    bytes,
+  const totalTimeoutMs = options.timeoutMs ?? DEFAULT_PREVIEW_TIMEOUT_MS
+  const startedAt = Date.now()
+  const signedResult = await raceWithTimeoutAndAbort(
+    getSignedViewUrl(bucket, filePath, 300),
+    { signal: options.signal, timeoutMs: totalTimeoutMs }
+  )
+
+  if (signedResult.status === 'aborted') {
+    return { status: 'aborted' }
+  }
+  if (signedResult.status === 'timeout') {
+    return { status: 'timeout', reason: 'Preview request timed out.' }
+  }
+
+  if (options.signal?.aborted) {
+    return { status: 'aborted' }
+  }
+
+  const remainingMs = totalTimeoutMs > 0 ? Math.max(1, totalTimeoutMs - (Date.now() - startedAt)) : 0
+  return fetchAndValidatePreviewResponse(signedResult.value, {
+    signal: options.signal,
+    maxBytes: options.maxBytes ?? DEFAULT_PREVIEW_MAX_BYTES,
+    timeoutMs: remainingMs,
   })
-
-  if (!validation.valid) {
-    await downloadPrivateFile(bucket, filePath, fileName)
-    return { status: 'downloaded', reason: validation.reason }
-  }
-
-  const blob = new Blob([buffer], { type: validation.mimeType })
-  const objectUrl = URL.createObjectURL(blob)
-  return {
-    status: 'preview',
-    kind: validation.kind,
-    objectUrl,
-    revoke: () => URL.revokeObjectURL(objectUrl),
-  }
 }

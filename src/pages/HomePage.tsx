@@ -202,12 +202,18 @@ export default function HomePage() {
                 </span>
               </div>
 
-              <h1 className={`text-3xl sm:text-5xl lg:text-6xl font-extrabold tracking-tight leading-[1.2] sm:leading-[1.12] mb-5 break-words ${bnClass}`}>
-                {t('Run Your Entire Coaching Centre on ', 'আপনার পুরো কোচিং সেন্টার পরিচালনা করুন ')}
-                <span className="text-brand-red">
-                  {lang === 'bn' ? BRAND.nameBn : BRAND.nameEn}
-                </span>
-              </h1>
+              {lang === 'bn' ? (
+                <h1 className="text-3xl sm:text-5xl lg:text-6xl font-extrabold tracking-tight leading-[1.2] sm:leading-[1.12] mb-5 break-words bengali">
+                  আপনার পুরো কোচিং সেন্টার পরিচালনা করুন{' '}
+                  <span className="text-brand-red">{BRAND.nameBn}</span>
+                </h1>
+              ) : (
+                <h1 className="text-3xl sm:text-5xl lg:text-[2.75rem] xl:text-[3.25rem] font-extrabold tracking-tight leading-[1.18] sm:leading-[1.12] mb-5 break-words">
+                  Run Your Entire Coaching
+                  <br className="hidden lg:inline" />{' '}
+                  Centre on <span className="text-brand-red">{BRAND.nameEn}</span>
+                </h1>
+              )}
 
               <p className={`text-base sm:text-lg text-brand-dark/75 dark:text-zinc-300 leading-relaxed max-w-2xl mb-7 sm:mb-8 break-words ${bnClass}`}>
                 {t(
@@ -288,22 +294,34 @@ export default function HomePage() {
                     {
                       icon: Building2,
                       title: t('Independent Centre Environments', 'স্বতন্ত্র সেন্টার এনভায়রনমেন্ট'),
-                      sub: '/c/:slug/admin · /teacher · /student',
+                      sub: t(
+                        'Dedicated centre workspace · Admin, Teacher & Student portals',
+                        'স্বতন্ত্র সেন্টার ওয়ার্কস্পেস · অ্যাডমিন, শিক্ষক ও শিক্ষার্থী পোর্টাল'
+                      ),
                     },
                     {
                       icon: GraduationCap,
                       title: t('Role-Based Access Control', 'ভূমিকাভিত্তিক অ্যাক্সেস কন্ট্রোল'),
-                      sub: 'Super Admin · Centre Admin · Teacher · Student',
+                      sub: t(
+                        'Super Admin, Centre Admin, Teacher & Student roles',
+                        'সুপার অ্যাডমিন, সেন্টার অ্যাডমিন, শিক্ষক ও শিক্ষার্থী ভূমিকা'
+                      ),
                     },
                     {
                       icon: Lock,
                       title: t('Private Document & Submission Storage', 'প্রাইভেট ফাইল ও সাবমিশন স্টোরেজ'),
-                      sub: '{centre_id}/materials/... · {centre_id}/submissions/...',
+                      sub: t(
+                        'Private study materials and student submissions, isolated per centre',
+                        'প্রতিটি সেন্টারের জন্য আলাদা ও সুরক্ষিত স্টাডি ম্যাটেরিয়াল ও সাবমিশন ফাইল'
+                      ),
                     },
                     {
                       icon: Award,
                       title: t('Transparent Subscription Tiers', 'সাশ্রয়ী সাবস্ক্রিপশন প্ল্যান'),
-                      sub: 'Starter ৳399 · Professional ৳799 · Business ৳1,499',
+                      sub: t(
+                        'Starter ৳399 · Professional ৳799 · Business ৳1,499',
+                        'স্টার্টার ৳৩৯৯ · প্রফেশনাল ৳৭৯৯ · বিজনেস ৳১,৪৯৯'
+                      ),
                     },
                   ].map((row) => (
                     <div
@@ -315,7 +333,7 @@ export default function HomePage() {
                       </div>
                       <div className="min-w-0 flex-1">
                         <p className={`text-sm font-semibold break-words ${bnClass}`}>{row.title}</p>
-                        <p className="text-xs text-brand-dark/55 dark:text-zinc-400 font-mono break-words [overflow-wrap:anywhere]">
+                        <p className={`text-xs text-brand-dark/65 dark:text-zinc-400 leading-relaxed break-words [overflow-wrap:anywhere] ${bnClass}`}>
                           {row.sub}
                         </p>
                       </div>

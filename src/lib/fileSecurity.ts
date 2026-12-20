@@ -6,6 +6,7 @@ export type UploadPolicyBucket =
 
 export const ACADEMIC_MAX_FILE_BYTES = 50 * 1024 * 1024 // 50 MiB
 export const CENTRE_ASSET_MAX_FILE_BYTES = 10 * 1024 * 1024 // 10 MiB
+export const PREVIEW_MAX_FILE_BYTES = 20 * 1024 * 1024 // 20 MiB inline preview cap
 
 export const STUDY_MATERIAL_ALLOWED_MIME_TYPES = [
   'application/pdf',
@@ -213,30 +214,54 @@ function startsWithBytes(bytes: Uint8Array, prefix: readonly number[]): boolean 
 }
 
 export function hasPdfSignature(bytes: Uint8Array): boolean {
-  // PDF files begin with ASCII "%PDF-"
-  return startsWithBytes(bytes, [0x25, 0x50, 0x44, 0x46, 0x2d])
+  // PDF files begin with ASCII "%PDF-" followed by a valid major.minor version (e.g. %PDF-1.7, %PDF-2.0)
+  return (
+    bytes.length >= 8 &&
+    startsWithBytes(bytes, [0x25, 0x50, 0x44, 0x46, 0x2d]) &&
+    (bytes[5] === 0x31 || bytes[5] === 0x32) &&
+    bytes[6] === 0x2e &&
+    bytes[7] >= 0x30 &&
+    bytes[7] <= 0x39
+  )
 }
 
 export function hasPngSignature(bytes: Uint8Array): boolean {
-  // PNG 8-byte magic header: 89 50 4E 47 0D 0A 1A 0A
-  return startsWithBytes(bytes, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  // PNG 8-byte magic header + 4-byte IHDR length (00 00 00 0D) + 4-byte "IHDR" chunk type
+  if (bytes.length < 16) return false
+  if (!startsWithBytes(bytes, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) {
+    return false
+  }
+  const hasIhdrLength =
+    bytes[8] === 0x00 && bytes[9] === 0x00 && bytes[10] === 0x00 && bytes[11] === 0x0d
+  const hasIhdrType =
+    bytes[12] === 0x49 && bytes[13] === 0x48 && bytes[14] === 0x44 && bytes[15] === 0x52
+  return hasIhdrLength && hasIhdrType
 }
 
 export function hasJpegSignature(bytes: Uint8Array): boolean {
-  // JPEG SOI + marker prefix: FF D8 FF
-  return startsWithBytes(bytes, [0xff, 0xd8, 0xff])
+  // JPEG SOI (FF D8) + marker prefix (FF) + valid marker byte (C0–FE excluding SOI D8 / EOI D9)
+  if (bytes.length < 4 || !startsWithBytes(bytes, [0xff, 0xd8, 0xff])) {
+    return false
+  }
+  const marker = bytes[3]
+  return marker >= 0xc0 && marker <= 0xfe && marker !== 0xd8 && marker !== 0xd9
 }
 
 export function hasWebpSignature(bytes: Uint8Array): boolean {
-  // RIFF....WEBP
-  return (
-    bytes.length >= 12 &&
-    startsWithBytes(bytes, [0x52, 0x49, 0x46, 0x46]) &&
-    bytes[8] === 0x57 &&
-    bytes[9] === 0x45 &&
-    bytes[10] === 0x42 &&
-    bytes[11] === 0x50
-  )
+  // RIFF....WEBP + valid VP8 / VP8L / VP8X FourCC chunk identifier (minimum 16 bytes)
+  if (
+    bytes.length < 16 ||
+    !startsWithBytes(bytes, [0x52, 0x49, 0x46, 0x46]) ||
+    bytes[8] !== 0x57 ||
+    bytes[9] !== 0x45 ||
+    bytes[10] !== 0x42 ||
+    bytes[11] !== 0x50
+  ) {
+    return false
+  }
+  const isVp8Prefix = bytes[12] === 0x56 && bytes[13] === 0x50 && bytes[14] === 0x38
+  const validSubtype = bytes[15] === 0x20 || bytes[15] === 0x4c || bytes[15] === 0x58
+  return isVp8Prefix && validSubtype
 }
 
 export function hasZipSignature(bytes: Uint8Array, allowEmptyArchive = true): boolean {
@@ -255,6 +280,108 @@ export function hasRtfSignature(bytes: Uint8Array): boolean {
 
 const DISGUISED_MARKUP_RE =
   /^\s*(?:<!doctype\s+html|<html\b|<svg\b|<script\b)|<(?:script|svg)\b|<html\b|<!doctype\s+html/i
+
+// For .txt files, block actual HTML/SVG/script/active document payloads while allowing
+// legitimate programming notes that merely mention tag names like <html> or <script>.
+const PLAIN_TEXT_LEADING_MARKUP_RE =
+  /^\s*(?:<!doctype\s+html|<\?xml\b|<svg\b|<script\b|<iframe\b|<object\b|<embed\b|<(?:html|head|body)\b(?:\s+[a-z0-9:-]+\s*=|\s*>\s*<))/i
+const PLAIN_TEXT_ACTIVE_MARKUP_PATTERNS = [
+  /<script\b[^>]*>[\s\S]*?<\/script\s*>/i,
+  /<script\b[^>]*\bsrc\s*=/i,
+  /<svg\b[^>]*\bxmlns\s*=/i,
+  /<svg\b[^>]*>[\s\S]*?<\/svg\s*>/i,
+  /<html\b[^>]*>[\s\S]*?<\/html\s*>/i,
+  /<iframe\b[^>]*\bsrc(?:doc)?\s*=/i,
+  /<iframe\b[^>]*>[\s\S]*?<\/iframe\s*>/i,
+  /<object\b[^>]*\bdata\s*=/i,
+  /<embed\b[^>]*\bsrc\s*=/i,
+  /<meta\b[^>]*\bhttp-equiv\s*=\s*['"]?refresh\b/i,
+  /<style\b[^>]*>[\s\S]*?<\/style\s*>/i,
+  /<link\b[^>]*\bhref\s*=/i,
+  /<[a-z][a-z0-9-]*\b[^>]*\b(?:href|src|data|action|formaction)\s*=\s*['"]?\s*javascript:/i,
+  /<[a-z][a-z0-9-]*\b[^>]*\bon(?:load|error|click|dblclick|mouse\w+|pointer\w+|key\w+|focus\w*|blur|change|input|submit|toggle|animation\w+|transition\w+|auxclick|contextmenu)\s*=/i,
+] as const
+
+export function isDisguisedMarkupInPlainText(text: string): boolean {
+  if (PLAIN_TEXT_LEADING_MARKUP_RE.test(text)) return true
+  return PLAIN_TEXT_ACTIVE_MARKUP_PATTERNS.some((re) => re.test(text))
+}
+
+const WINDOWS_RESERVED_NAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i
+
+function truncateWithoutSplittingSurrogates(input: string, maxCodeUnits: number): string {
+  if (input.length <= maxCodeUnits) return input
+  let end = maxCodeUnits
+  // Back off if we landed right after a UTF-16 high surrogate (0xD800–0xDBFF)
+  const prevCode = input.charCodeAt(end - 1)
+  if (prevCode >= 0xd800 && prevCode <= 0xdbff) {
+    end -= 1
+  }
+  return input.slice(0, end)
+}
+
+/**
+ * Sanitize filenames before sending to Supabase Storage Content-Disposition,
+ * anchor download attributes, or UI display. Strips C0/C1 controls (incl. CR/LF),
+ * Arabic Letter Mark, Unicode bidi overrides/isolates, path separators, unsafe
+ * quotes, Windows reserved device names, and truncates cleanly without splitting
+ * UTF-16 surrogate pairs.
+ */
+export function sanitizeDownloadFileName(
+  rawName: string | null | undefined,
+  fallback = 'download'
+): string {
+  if (!rawName || typeof rawName !== 'string') return fallback
+
+  // Strip C0/C1 control chars (incl. CR/LF, NEL, CSI), DEL, ALM (U+061C), BOM, and bidi controls
+  let stripped = rawName
+    .replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, '')
+    .replace(/[/\\]/g, '_')
+    .replace(/["'<>:*?|]/g, '_')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^[.\s]+|[.\s]+$/g, '')
+
+  if (!stripped || stripped === '.' || stripped === '..') {
+    return fallback
+  }
+
+  // Prefix Windows reserved device names (e.g., CON, NUL, COM1, LPT1.pdf)
+  const firstDot = stripped.indexOf('.')
+  const stem = (firstDot === -1 ? stripped : stripped.slice(0, firstDot)).trim()
+  if (WINDOWS_RESERVED_NAME_RE.test(stem)) {
+    stripped = `_${stripped}`
+  }
+
+  const maxLen = 180
+  if (stripped.length <= maxLen) return stripped
+
+  const lastDot = stripped.lastIndexOf('.')
+  if (lastDot > 0 && stripped.length - lastDot <= 12) {
+    const ext = stripped.slice(lastDot)
+    const maxBase = Math.max(1, maxLen - ext.length)
+    const base = truncateWithoutSplittingSurrogates(stripped.slice(0, lastDot), maxBase).replace(/[.\s]+$/, '')
+    return base ? `${base}${ext}` : fallback
+  }
+
+  return truncateWithoutSplittingSurrogates(stripped, maxLen).replace(/[.\s]+$/, '') || fallback
+}
+
+/**
+ * Check whether a filename can be previewed inline (PDF, JPG, JPEG, PNG, or WebP).
+ * Requires an explicit dot extension (rejects bare names like "pdf") and excludes GIF.
+ */
+export function getPreviewKind(fileName: string | null | undefined): 'pdf' | 'image' | null {
+  if (!fileName) return null
+  const safeName = sanitizeDownloadFileName(fileName, '')
+  if (!safeName) return null
+  const lastDot = safeName.lastIndexOf('.')
+  if (lastDot <= 0 || lastDot === safeName.length - 1) return null
+  const ext = safeName.slice(lastDot + 1).toLowerCase()
+  if (ext === 'pdf') return 'pdf'
+  if (ext === 'jpg' || ext === 'jpeg' || ext === 'png' || ext === 'webp') return 'image'
+  return null
+}
 
 function decodeTextSample(bytes: Uint8Array): string {
   const start =
@@ -276,7 +403,7 @@ function isSafePlainTextSample(bytes: Uint8Array): { valid: true } | { valid: fa
     }
   }
   const text = decodeTextSample(bytes)
-  if (DISGUISED_MARKUP_RE.test(text)) {
+  if (isDisguisedMarkupInPlainText(text)) {
     return { valid: false, reason: 'HTML or SVG markup cannot be uploaded as plain text.' }
   }
   return { valid: true }
