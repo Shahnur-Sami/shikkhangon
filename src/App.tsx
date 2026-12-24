@@ -8,11 +8,6 @@ import { LanguageProvider } from './contexts/LanguageContext'
 import HomePage from './pages/HomePage'
 import PricingPage from './pages/PricingPage'
 import RegisterCentrePage from './pages/RegisterCentrePage'
-import AboutPage from './pages/AboutPage'
-import SubjectsPage from './pages/SubjectsPage'
-import TeachersPage from './pages/TeachersPage'
-import AdmissionPage from './pages/AdmissionPage'
-import ContactPage from './pages/ContactPage'
 import LoginPage from './pages/LoginPage'
 import AuthCallbackPage from './pages/AuthCallbackPage'
 import ResetPasswordPage from './pages/ResetPasswordPage'
@@ -80,11 +75,11 @@ function App() {
               <Route path="/" element={<HomePage />} />
               <Route path="/pricing" element={<PricingPage />} />
               <Route path="/register-centre" element={<RegisterCentrePage />} />
-              <Route path="/about" element={<AboutPage />} />
-              <Route path="/subjects" element={<SubjectsPage />} />
-              <Route path="/teachers" element={<TeachersPage />} />
-              <Route path="/admission" element={<AdmissionPage />} />
-              <Route path="/contact" element={<ContactPage />} />
+              <Route path="/about" element={<Navigate to="/" replace />} />
+              <Route path="/subjects" element={<Navigate to="/" replace />} />
+              <Route path="/teachers" element={<Navigate to="/" replace />} />
+              <Route path="/admission" element={<Navigate to="/" replace />} />
+              <Route path="/contact" element={<Navigate to="/" replace />} />
               <Route path="/login" element={<LoginPage />} />
               <Route path="/auth/callback" element={<AuthCallbackPage />} />
               <Route path="/reset-password" element={<ResetPasswordPage />} />

@@ -209,3 +209,54 @@ test('App.tsx wraps legacy /admin and /student bookmark redirects in MultiTenant
   assert.equal(fs.existsSync(path.join(root, 'src', 'components', 'ConfirmModal.tsx')), true)
   assert.equal(fs.existsSync(path.join(root, 'src', 'components', 'LoadingSpinner.tsx')), true)
 })
+
+test('Obsolete Vector Academy public routes redirect safely to / and legacy nav/pages are removed', () => {
+  const root = process.cwd()
+  const appSource = fs.readFileSync(path.join(root, 'src', 'App.tsx'), 'utf8')
+  const saasNavbarSrc = fs.readFileSync(path.join(root, 'src', 'components', 'saas', 'SaasNavbar.tsx'), 'utf8')
+  const saasFooterSrc = fs.readFileSync(path.join(root, 'src', 'components', 'saas', 'SaasFooter.tsx'), 'utf8')
+
+  const obsoletePaths = ['/about', '/subjects', '/teachers', '/admission', '/contact']
+  for (const legacyPath of obsoletePaths) {
+    const escaped = legacyPath.replace('/', '\\/')
+    assert.match(
+      appSource,
+      new RegExp(`<Route path="${escaped}" element=\\{<Navigate to="/" replace \\/>\\} \\/>`)
+    )
+    assert.equal(saasNavbarSrc.includes(`'${legacyPath}'`), false)
+    assert.equal(saasFooterSrc.includes(`'${legacyPath}'`), false)
+  }
+
+  for (const removedImport of ['AboutPage', 'SubjectsPage', 'TeachersPage', 'AdmissionPage', 'ContactPage']) {
+    assert.equal(appSource.includes(removedImport), false)
+  }
+
+  for (const deletedFile of [
+    'src/components/Navbar.tsx',
+    'src/components/Footer.tsx',
+    'src/pages/AboutPage.tsx',
+    'src/pages/SubjectsPage.tsx',
+    'src/pages/TeachersPage.tsx',
+    'src/pages/AdmissionPage.tsx',
+    'src/pages/ContactPage.tsx',
+  ]) {
+    assert.equal(fs.existsSync(path.join(root, deletedFile)), false, `Expected deleted: ${deletedFile}`)
+  }
+
+  assert.equal(saasNavbarSrc.includes('Vector Academy'), false)
+  assert.equal(saasFooterSrc.includes('Vector Academy'), false)
+
+  for (const preservedRoute of [
+    '<Route path="/" element={<HomePage />} />',
+    '<Route path="/pricing" element={<PricingPage />} />',
+    '<Route path="/register-centre" element={<RegisterCentrePage />} />',
+    '<Route path="/login" element={<LoginPage />} />',
+    '<Route path="/c/:slug" element={<CentreMicrositePage />} />',
+    '<Route path="/super-admin" element={<SuperAdminRoute />}>',
+    '<Route path="/c/:slug/admin" element={<CentreAdminRoute />}>',
+    '<Route path="/c/:slug/teacher" element={<TeacherRoute />}>',
+    '<Route path="/c/:slug/student" element={<StudentRoute />}>',
+  ]) {
+    assert.equal(appSource.includes(preservedRoute), true, `Expected preserved route: ${preservedRoute}`)
+  }
+})
