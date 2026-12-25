@@ -1,8 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
-import { Palette, Save, Upload } from 'lucide-react'
+import { Link } from 'react-router-dom'
+import { AlertTriangle, Check, Copy, KeyRound, Palette, RefreshCw, Save, Upload, UserPlus } from 'lucide-react'
 import toast from 'react-hot-toast'
+import ConfirmModal from '../../../components/ConfirmModal'
 import PortalShell from '../../../components/portal/PortalShell'
 import { useAuth } from '../../../contexts/AuthContext'
+import { useLanguage } from '../../../contexts/LanguageContext'
+import { mapCentreJoiningError } from '../../../lib/centreJoining'
 import { supabase } from '../../../lib/supabase'
 import { BANGLADESH_DISTRICTS } from '../../../lib/centreValidation'
 import { buildTenantStoragePath, STORAGE_BUCKETS } from '../../../lib/storage'
@@ -10,7 +14,12 @@ import { CENTRE_ASSET_ACCEPT, validateUploadFile, validateUploadFileContent } fr
 
 export default function CentreAdminSettings() {
   const { activeCentre, refreshProfile } = useAuth()
+  const { lang, t } = useLanguage()
   const [saving, setSaving] = useState(false)
+  const [copiedCode, setCopiedCode] = useState(false)
+  const [togglingJoining, setTogglingJoining] = useState(false)
+  const [confirmRotateOpen, setConfirmRotateOpen] = useState(false)
+  const [rotatingCode, setRotatingCode] = useState(false)
   const logoRef = useRef<HTMLInputElement>(null)
   const [form, setForm] = useState({
     name: '',
@@ -118,8 +127,68 @@ export default function CentreAdminSettings() {
     }
   }
 
+  const isCentreActive = activeCentre?.status === 'active'
+  const joiningEnabled = activeCentre?.joining_enabled !== false
+  const joiningCode = activeCentre?.joining_code || ''
+
+  const handleCopyJoiningCode = async () => {
+    if (!joiningCode) return
+    try {
+      await navigator.clipboard.writeText(joiningCode)
+      setCopiedCode(true)
+      toast.success(t('Joining code copied!', 'জয়েনিং কোড কপি হয়েছে!'))
+      setTimeout(() => setCopiedCode(false), 2000)
+    } catch {
+      toast.error(t('Could not copy joining code', 'জয়েনিং কোড কপি করা যায়নি'))
+    }
+  }
+
+  const handleToggleJoining = async () => {
+    if (!activeCentre || !isCentreActive || togglingJoining) return
+    setTogglingJoining(true)
+    try {
+      const nextEnabled = !joiningEnabled
+      const { error } = await supabase.rpc('set_centre_joining_enabled', {
+        p_centre_id: activeCentre.id,
+        p_enabled: nextEnabled,
+      })
+      if (error) throw error
+      await refreshProfile()
+      toast.success(
+        nextEnabled
+          ? t('Self-service joining enabled!', 'স্ব-সেবা জয়েনিং চালু করা হয়েছে!')
+          : t('Self-service joining disabled.', 'স্ব-সেবা জয়েনিং বন্ধ করা হয়েছে।')
+      )
+    } catch (err) {
+      toast.error(mapCentreJoiningError(err, lang))
+    } finally {
+      setTogglingJoining(false)
+    }
+  }
+
+  const handleConfirmRotateCode = async () => {
+    if (!activeCentre || !isCentreActive || rotatingCode) return
+    setRotatingCode(true)
+    try {
+      const { error } = await supabase.rpc('rotate_centre_joining_code', {
+        p_centre_id: activeCentre.id,
+      })
+      if (error) throw error
+      await refreshProfile()
+      setConfirmRotateOpen(false)
+      toast.success(
+        t('Joining code rotated! Previous code is now inactive.', 'নতুন জয়েনিং কোড তৈরি হয়েছে! পুরোনো কোডটি বাতিল হয়েছে।')
+      )
+    } catch (err) {
+      toast.error(mapCentreJoiningError(err, lang))
+    } finally {
+      setRotatingCode(false)
+    }
+  }
+
   return (
-    <PortalShell title="Centre Profile & Branding Settings" subtitle={activeCentre?.name}>
+    <PortalShell title={t('Centre Profile & Branding Settings', 'সেন্টার প্রোফাইল ও ব্র্যান্ডিং সেটিংস')} subtitle={activeCentre?.name}>
+      <div className="space-y-6 max-w-3xl">
       <form onSubmit={handleSave} className="card max-w-3xl space-y-5">
         <div className="flex items-center gap-2 pb-3 border-b border-cream-200 dark:border-zinc-800">
           <Palette size={18} className="text-brand-red" />
@@ -212,6 +281,119 @@ export default function CentreAdminSettings() {
           </button>
         </div>
       </form>
+
+      {/* Self-Service Joining Code & Toggle (RPC-only; strictly separate from direct centre update form) */}
+      <div className="card space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-cream-200 dark:border-zinc-800">
+          <div className="flex items-center gap-2">
+            <KeyRound size={18} className="text-brand-red" />
+            <h2 className={`font-bold text-base ${lang === 'bn' ? 'bengali' : ''}`}>
+              {t('Self-Service Joining Code', 'স্ব-সেবা জয়েনিং কোড')}
+            </h2>
+          </div>
+          <span
+            className={`px-2.5 py-1 rounded-full text-xs font-semibold ${
+              joiningEnabled
+                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
+                : 'bg-zinc-200 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300'
+            }`}
+          >
+            {joiningEnabled ? t('Joining Enabled', 'জয়েনিং চালু') : t('Joining Disabled', 'জয়েনিং বন্ধ')}
+          </span>
+        </div>
+
+        <p className={`text-xs sm:text-sm text-brand-dark/70 dark:text-zinc-400 ${lang === 'bn' ? 'bengali' : ''}`}>
+          {t(
+            'Share this 8-character code privately with students and teachers so they can submit a join request from their onboarding screen.',
+            'শিক্ষার্থী ও শিক্ষকদের সাথে এই ৮ অক্ষরের কোডটি শেয়ার করুন যাতে তারা অনবোর্ডিং পেজ থেকে জয়েন আবেদন পাঠাতে পারেন।'
+          )}
+        </p>
+
+        {!isCentreActive && (
+          <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-300 flex items-start gap-2.5">
+            <AlertTriangle size={16} className="flex-shrink-0 mt-0.5" />
+            <span className={lang === 'bn' ? 'bengali' : ''}>
+              {t(
+                'Joining code rotation and toggle controls become available once your coaching centre status is active.',
+                'আপনার কোচিং সেন্টার সক্রিয় হওয়ার পর জয়েনিং কোড পরিবর্তন ও চালু/বন্ধ করার সুবিধা সক্রিয় হবে।'
+              )}
+            </span>
+          </div>
+        )}
+
+        <div className="p-4 rounded-xl bg-cream-50 dark:bg-zinc-950 border border-cream-200 dark:border-zinc-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div>
+            <div className={`text-[11px] uppercase tracking-wider text-brand-dark/55 dark:text-zinc-400 font-semibold ${lang === 'bn' ? 'bengali' : ''}`}>
+              {t('Current Joining Code', 'বর্তমান জয়েনিং কোড')}
+            </div>
+            <div className="font-mono text-2xl font-bold tracking-[0.25em] mt-1 select-all">
+              {joiningCode || '--------'}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleCopyJoiningCode}
+              disabled={!joiningCode}
+              className="btn-outline py-2 px-3 text-xs"
+            >
+              {copiedCode ? <Check size={14} className="text-emerald-600" /> : <Copy size={14} />}
+              {copiedCode ? t('Copied', 'কপি হয়েছে') : t('Copy Code', 'কোড কপি করুন')}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setConfirmRotateOpen(true)}
+              disabled={!isCentreActive || rotatingCode}
+              className="btn-outline py-2 px-3 text-xs"
+            >
+              <RefreshCw size={14} className={rotatingCode ? 'animate-spin' : ''} />
+              {t('Rotate Code', 'কোড পরিবর্তন করুন')}
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={handleToggleJoining}
+            disabled={!isCentreActive || togglingJoining}
+            className="btn-outline py-2 px-3.5 text-xs"
+          >
+            {togglingJoining
+              ? t('Updating...', 'আপডেট হচ্ছে...')
+              : joiningEnabled
+              ? t('Disable Self-Service Joining', 'স্ব-সেবা জয়েনিং বন্ধ করুন')
+              : t('Enable Self-Service Joining', 'স্ব-সেবা জয়েনিং চালু করুন')}
+          </button>
+
+          {activeCentre?.slug && (
+            <Link
+              to={`/c/${activeCentre.slug}/admin/join-requests`}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-brand-red hover:underline"
+            >
+              <UserPlus size={14} />
+              {t('Open Join Requests Queue', 'জয়েন আবেদন তালিকা দেখুন')}
+            </Link>
+          )}
+        </div>
+      </div>
+      </div>
+
+      <ConfirmModal
+        open={confirmRotateOpen}
+        title={t('Rotate Joining Code?', 'জয়েনিং কোড পরিবর্তন করবেন?')}
+        description={t(
+          'Generating a new joining code will immediately invalidate the current code. Already-submitted pending requests will remain intact.',
+          'নতুন জয়েনিং কোড তৈরি করলে বর্তমান কোডটি সাথে সাথে বাতিল হয়ে যাবে। আগে পাঠানো অপেক্ষমাণ আবেদনগুলো বহাল থাকবে।'
+        )}
+        confirmLabel={t('Yes, Rotate Code', 'হ্যাঁ, পরিবর্তন করুন')}
+        cancelLabel={t('Cancel', 'বাতিল')}
+        loading={rotatingCode}
+        onConfirm={handleConfirmRotateCode}
+        onCancel={() => !rotatingCode && setConfirmRotateOpen(false)}
+      />
     </PortalShell>
   )
 }

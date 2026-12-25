@@ -16,6 +16,7 @@ import {
   ShieldCheck,
   UserCheck,
   UserCircle,
+  UserPlus,
   Users,
   Award,
   type LucideIcon,
@@ -63,6 +64,7 @@ export function getNavigationItems(params: {
       { to: `/c/${slug}/admin/assignments`, labelEn: 'Assignments', labelBn: 'অ্যাসাইনমেন্ট', icon: FileText },
       { to: `/c/${slug}/admin/attendance`, labelEn: 'Attendance', labelBn: 'উপস্থিতি', icon: CalendarCheck },
       { to: `/c/${slug}/admin/inquiries`, labelEn: 'Inquiries', labelBn: 'ভর্তি আবেদন', icon: ClipboardList },
+      { to: `/c/${slug}/admin/join-requests`, labelEn: 'Join Requests', labelBn: 'জয়েন আবেদন', icon: UserPlus },
       { to: `/c/${slug}/admin/settings`, labelEn: 'Branding & Settings', labelBn: 'ব্র্যান্ডিং ও সেটিংস', icon: Palette },
     ]
   }

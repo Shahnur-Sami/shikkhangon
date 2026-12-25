@@ -34,6 +34,7 @@ import CentreAdminClasses from './pages/centre/admin/CentreAdminClasses'
 import CentreAdminSubjects from './pages/centre/admin/CentreAdminSubjects'
 import CentreAdminEnrollments from './pages/centre/admin/CentreAdminEnrollments'
 import CentreAdminInquiries from './pages/centre/admin/CentreAdminInquiries'
+import CentreAdminJoinRequests from './pages/centre/admin/CentreAdminJoinRequests'
 import CentreAdminSettings from './pages/centre/admin/CentreAdminSettings'
 import TeacherDashboard from './pages/centre/teacher/TeacherDashboard'
 import TeacherClassesAndStudents from './pages/centre/teacher/TeacherClassesAndStudents'
@@ -143,6 +144,7 @@ function App() {
                   element={<PortalWorkspacePage mode="admin" workspace="attendance" titleEn="Attendance Management" titleBn="উপস্থিতি ব্যবস্থাপনা" />}
                 />
                 <Route path="inquiries" element={<CentreAdminInquiries />} />
+                <Route path="join-requests" element={<CentreAdminJoinRequests />} />
                 <Route path="settings" element={<CentreAdminSettings />} />
               </Route>
 

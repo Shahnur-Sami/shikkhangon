@@ -69,6 +69,8 @@ export interface CoachingCentre {
   status: CentreStatus
   onboarding_completed: boolean
   student_id_prefix: string
+  joining_code?: string
+  joining_enabled?: boolean
   suspended_reason: string | null
   created_by: string | null
   approved_by: string | null
@@ -584,4 +586,84 @@ export interface WebsiteSetting {
   value: string | null
   description: string | null
   updated_at: string
+}
+
+// ----------------------------------------------------------------------------
+// 5. PHASE 5 SELF-SERVICE DISCOVERY & JOIN REQUEST TYPES (Migration 0017)
+// ----------------------------------------------------------------------------
+export type JoinRequestRole = 'student' | 'teacher'
+export type JoinRequestStatus = 'pending' | 'approved' | 'rejected' | 'cancelled'
+
+export interface CentreLookupPreview {
+  centre_id: string
+  name: string
+  name_bn: string | null
+  slug: string
+  district: string | null
+  centre_type: CentreType
+  logo_path: string | null
+  brand_color: string
+}
+
+export interface MyJoinRequest {
+  id: string
+  centre_id: string
+  centre_name: string
+  centre_name_bn: string | null
+  centre_slug: string
+  requested_role: JoinRequestRole
+  status: JoinRequestStatus
+  request_note: string | null
+  rejection_reason: string | null
+  created_at: string
+  reviewed_at: string | null
+}
+
+export interface CentreJoinRequest {
+  id: string
+  centre_id: string
+  user_id: string
+  requester_name: string | null
+  requester_email: string
+  requested_role: JoinRequestRole
+  status: JoinRequestStatus
+  request_note: string | null
+  rejection_reason: string | null
+  reviewed_by: string | null
+  reviewed_at: string | null
+  created_at: string
+}
+
+export interface SubmitJoinRequestResult {
+  request_id: string
+  centre_id: string
+  centre_name: string
+  centre_slug: string
+  requested_role: JoinRequestRole
+  status: 'pending'
+}
+
+export interface CancelJoinRequestResult {
+  request_id: string
+  centre_id: string
+  status: 'cancelled'
+}
+
+export interface ReviewJoinRequestResult {
+  request_id: string
+  centre_id: string
+  membership_id?: string
+  role?: JoinRequestRole
+  status: 'approved' | 'rejected'
+  student_code?: string | null
+}
+
+export interface RotateJoiningCodeResult {
+  centre_id: string
+  joining_code: string
+}
+
+export interface SetJoiningEnabledResult {
+  centre_id: string
+  joining_enabled: boolean
 }
